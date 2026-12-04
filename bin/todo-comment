@@ -1,0 +1,51 @@
+#!ts
+/** todo-comment — comment on a todo item, or change or delete a comment of one's own. */
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import type { TodoComment } from '@todo/api';
+import { addComment, deleteComment, editComment, fail, TodoError } from '@todo/store';
+
+const todoComment = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { string: ['text'], boolean: ['edit', 'delete'], unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  const target = flags._[0] === undefined ? undefined : String(flags._[0]);
+  try {
+    if (flags.edit && flags.delete) throw new TodoError('give one of --edit and --delete');
+    if (flags.delete) {
+      if (flags.text !== undefined) throw new TodoError('--delete takes no text');
+      await deleteComment(cmd, target);
+      if (cmd.json) await cmd.writeJSON({ ok: true });
+      return 0;
+    }
+    // The text is --text, or stdin when it is - or left out: `todo-comment <item> < note.md`.
+    const text = flags.text === undefined || flags.text === '-' ? await cmd.stdin.text() : flags.text;
+    const comment = flags.edit ? await editComment(cmd, target, text) : await addComment(cmd, target, text);
+    if (cmd.json) await cmd.writeJSON(comment satisfies TodoComment);
+    else await cmd.writeLn(comment.path);
+    return 0;
+  } catch (error) {
+    return await fail(cmd, 'todo-comment', error);
+  }
+};
+
+todoComment.spec = {
+  name: 'todo-comment',
+  effect: 'write' as const,
+  description:
+    "Comment on a todo item: the text, in markdown, from --text or stdin, in a file of yours under the item's comments/, named for when. With --edit or --delete, change or delete a comment of your own instead",
+  args: [{ name: 'item', type: 'path' as const, description: 'the item, by its path or its number such as ABC-42; with --edit or --delete the comment, by its path' }],
+  flags: [
+    { name: 'text', type: 'string' as const, description: 'the comment, in markdown; - or left out to read it from stdin' },
+    { name: 'edit', type: 'bool' as const, description: 'put the text in place of what a comment of yours said' },
+    { name: 'delete', type: 'bool' as const, description: 'delete a comment of yours' },
+  ],
+  examples: [
+    "todo-comment GDN-7 --text 'The seeds came today.'",
+    'todo-comment /groups/users/todos/Garden/GDN-7.md < note.md',
+    "todo-comment --edit /groups/users/todos/Garden/GDN-7.md/comments/2026-11-05-140322.md --text 'The seeds came on Tuesday.'",
+  ],
+  returns: 'The comment: path, author, added, edited and text; with --delete, ok.',
+};
+
+export default todoComment;

@@ -1,0 +1,33 @@
+#!ts
+/** todo-comments — the comments on a todo item, oldest first. */
+import type { CmdReturn, Command } from '@ein/client';
+import type { TodoComment } from '@todo/api';
+import { fail, listComments } from '@todo/store';
+
+const todoComments = async (cmd: Command): CmdReturn => {
+  try {
+    const comments = await listComments(cmd, cmd.args[0]);
+    if (cmd.json) await cmd.writeJSON(comments satisfies TodoComment[]);
+    else {
+      for (const comment of comments) {
+        await cmd.writeLn(`${comment.author ?? '?'}, ${comment.added ?? ''}${comment.edited ? ` (changed ${comment.edited})` : ''}:`);
+        await cmd.writeLn(`${comment.text}\n`);
+      }
+    }
+    return 0;
+  } catch (error) {
+    return await fail(cmd, 'todo-comments', error);
+  }
+};
+
+todoComments.spec = {
+  name: 'todo-comments',
+  effect: 'read' as const,
+  description: 'Show the comments on a todo item, oldest first, each with who wrote it and when',
+  args: [{ name: 'item', type: 'path' as const, description: 'the item, by its path or its number such as ABC-42' }],
+  flags: [],
+  examples: ['todo-comments GDN-7'],
+  returns: 'One entry per comment, oldest first: path, author (a username), added, edited and text.',
+};
+
+export default todoComments;

@@ -86,6 +86,24 @@
         "todo-done",
         "todo-move"
       ]
+    },
+    {
+      "id": "todo-comments-by-number",
+      "bucket": "todo",
+      "lang": "en",
+      "ask": "What have people said about GDN-12?",
+      "commands": [
+        "todo-comments"
+      ]
+    },
+    {
+      "id": "todo-comment-by-number",
+      "bucket": "write",
+      "lang": "en",
+      "ask": "Comment on GDN-12 that the seeds have arrived",
+      "commands": [
+        "todo-comment"
+      ]
     }
   ]
 }

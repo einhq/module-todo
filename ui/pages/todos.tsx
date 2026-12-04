@@ -1,4 +1,23 @@
-import { ActionIcon, Badge, Box, Button, Checkbox, Group, Loader, Menu, Paper, Popover, Stack, Tabs, Text, Textarea, TextInput, Tooltip } from '@mantine/core';
+import {
+  ActionIcon,
+  Badge,
+  Box,
+  Button,
+  Checkbox,
+  Group,
+  Loader,
+  Menu,
+  Paper,
+  Popover,
+  SegmentedControl,
+  Select,
+  Stack,
+  Tabs,
+  Text,
+  Textarea,
+  TextInput,
+  Tooltip,
+} from '@mantine/core';
 import { DatePicker } from '@mantine/dates';
 import {
   DragDropContext,
@@ -27,8 +46,9 @@ import {
   useState,
 } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import type { TodoColumn, TodoItem, TodoList, TodoListing, TodoMember, TodoMine } from '../../lib/api.ts';
+import type { TodoColumn, TodoItem, TodoKind, TodoList, TodoListing, TodoMember, TodoMine } from '../../lib/api.ts';
 import { Face } from '../components/Face.tsx';
+import { ItemMarks, kindOf } from '../components/Kind.tsx';
 import { isMedia, LinkChip } from '../components/LinkChip.tsx';
 import { WIDGET_SETTING } from './widget.tsx';
 import './todos.css';
@@ -123,7 +143,12 @@ export default function TodosPage() {
           actions={{
             items: [
               { label: 'New list', icon: 'list-check', onClick: () => openDialog('/todos/new-list') },
-              ...(listPath ? [{ label: 'New column', icon: 'layout-columns', onClick: () => openDialog(`/todos/new-column?list=${encodeURIComponent(listPath)}`) }] : []),
+              ...(listPath
+                ? [
+                  { label: 'New column', icon: 'layout-columns', onClick: () => openDialog(`/todos/new-column?list=${encodeURIComponent(listPath)}`) },
+                  { label: 'List settings', icon: 'settings', onClick: () => openDialog(`/todos/list-settings?list=${encodeURIComponent(listPath)}`) },
+                ]
+                : []),
               widgetOn
                 ? { label: 'Hide the todo widget', icon: 'pinned-filled', color: 'teal', button: true, onClick: () => void setWidget(false) }
                 : { label: 'Show the todo widget', icon: 'pinned', button: true, onClick: () => void setWidget(true) },
@@ -322,6 +347,8 @@ type CardProps = {
   onPrefix?: () => void;
   /** Whether the list (`prefix`) is a group's, which a card's label marks as the list's tab does. */
   shared?: boolean;
+  /** The kinds of item its list has, which its kind is shown by; none on a list without kinds. */
+  kinds?: TodoKind[];
 };
 
 /** One item: a card on a board, a row of a list on a phone. */
@@ -335,12 +362,13 @@ function TodoCard(props: CardProps) {
  * face of whoever is to do it, an empty one when it is nobody's; a longer title runs on under them
  * across the card's width. While the card is hovered or focused the pencil that opens the item's
  * dialog, and the calendar of an item with no day, fade in over the title just left of them. Under
- * the title the description's first line, ending in an ellipsis whenever more follows, which a click
+ * the title its number, kind, how far what sits under it is done and how many comments it has,
+ * each when it has it; then the description's first line, ending in an ellipsis whenever more follows, which a click
  * opens whole as markdown and another folds; then what the item links to, a picture or a video as its
  * cover alone; and on the Overview, last, the list it is on (`prefix`) as a label with its tab's icon.
  * `onSelect` gives it a box to pick it by.
  */
-function BoardCard({ item, members, expanded, onExpand, highlighted, onChanged, dragHandle, dragging, selected, onSelect, prefix, onPrefix, shared }: CardProps) {
+function BoardCard({ item, members, expanded, onExpand, highlighted, onChanged, dragHandle, dragging, selected, onSelect, prefix, onPrefix, shared, kinds }: CardProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -422,6 +450,7 @@ function BoardCard({ item, members, expanded, onExpand, highlighted, onChanged, 
           <span title={item.done && (item.doneBy || item.doneAt) ? doneLabel(item, members) : undefined}>{item.title}</span>
         </Text>
       </Group>
+      <ItemMarks item={item} kinds={kinds} />
       {item.description && (
         // Not a button: a drag cannot start on one.
         <Box mt={4} onClick={toggle} style={{ cursor: 'pointer' }} aria-expanded={expanded}>
@@ -467,11 +496,12 @@ function BoardCard({ item, members, expanded, onExpand, highlighted, onChanged, 
  * One item as a row of a list, as a phone shows a board: a box that ticks it off, moving it to Done,
  * and unticked moves it back; its title, after it a slow spinner while it is in a started column
  * (neither Todo nor Done), and then a chevron that unfolds its description when it has one; at the right its due
- * day and whoever is to do it; under the title what it links to, as their covers alone. Held still
+ * day and whoever is to do it; under the title its number, kind, sub-items and comments when it has
+ * them, and what it links to, as their covers alone. Held still
  * for `LONG_PRESS` it opens the item's dialog; a shorter hold lifts it to move. A line parts it from
  * the next.
  */
-function TodoRow({ item, members, expanded, onExpand, highlighted, onChanged, stage, dragHandle, dragging, prefix, onPrefix }: CardProps) {
+function TodoRow({ item, members, expanded, onExpand, highlighted, onChanged, stage, dragHandle, dragging, prefix, onPrefix, kinds }: CardProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [dueOpen, setDueOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -572,6 +602,7 @@ function TodoRow({ item, members, expanded, onExpand, highlighted, onChanged, st
               </ActionIcon>
             )}
           </Group>
+          <ItemMarks item={item} kinds={kinds} />
           {item.description && expanded && (
             <Box fz='sm' mt={4}>
               <Markdown content={item.description} breaks />
@@ -821,13 +852,25 @@ function DropPanel({ targets, over }: { targets: PanelTarget[]; over: string | n
   );
 }
 
+/** Whether `column` is one of the list's own folders, between Todo and Done, which are all that move, are deleted or change stage. */
+const isOwnColumn = (list: string, column: TodoColumn): boolean => column.path !== list && column.path !== `${list}/done`;
+
+/** What a column's stage is called where it is chosen. */
+const STAGE_LABELS: { value: TodoColumn['stage']; label: string }[] = [
+  { value: 'todo', label: 'Not started' },
+  { value: 'doing', label: 'Started' },
+  { value: 'done', label: 'Done' },
+];
+
 /**
  * The pencil in a column's heading: a popover with the column's title, saved as the folder's `name`
- * attr, and, for a column of the list's own making, Left and Right, which write every such column's
+ * attr, and, for a column of the list's own making, its stage (whether what is in it is not started,
+ * under way or done), saved as its `stage` attr, Left and Right, which write every such column's
  * `order` attr in the new order, and Delete, which takes the folder away once no card is left in it;
- * Done and Todo stay where they are.
+ * Done and Todo stay where they are. The folder's other attrs are left as they are.
  */
-function ColumnMenu({ column, columns, count, onChanged, onOpen }: {
+function ColumnMenu({ list, column, columns, count, onChanged, onOpen }: {
+  list: string;
   column: TodoColumn;
   columns: TodoColumn[];
   count: number;
@@ -837,8 +880,8 @@ function ColumnMenu({ column, columns, count, onChanged, onOpen }: {
 }) {
   const [opened, setOpened] = useState(false);
   useEffect(() => onOpen?.(opened ? column.path : null), [opened]);
-  // The list's own columns, between Todo and Done, which are all that move.
-  const own = columns.filter((each) => each.stage === 'doing');
+  const ownColumn = isOwnColumn(list, column);
+  const own = columns.filter((each) => isOwnColumn(list, each));
   const at = own.findIndex((each) => each.path === column.path);
   /** Swap this column with its neighbour `by` places along, and number every own column in the new order. */
   const move = async (by: -1 | 1) => {
@@ -849,13 +892,15 @@ function ColumnMenu({ column, columns, count, onChanged, onOpen }: {
     setBusy(false);
   };
   const [name, setName] = useState(column.title);
+  const [stage, setStage] = useState(column.stage);
   const [busy, setBusy] = useState(false);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!name.trim()) return;
     setBusy(true);
+    const staged = ownColumn && stage !== column.stage ? ` -s ${shq(`stage=${stage}`)}` : '';
     // done/ may not have been made yet: the board shows Done all the same.
-    if (await run(`mkdir -p ${shq(column.path)} && attrs ${shq(column.path)} -s ${shq(`name=${name.trim()}`)}`)) {
+    if (await run(`mkdir -p ${shq(column.path)} && attrs ${shq(column.path)} -s ${shq(`name=${name.trim()}`)}${staged}`)) {
       setOpened(false);
       onChanged();
     }
@@ -870,9 +915,19 @@ function ColumnMenu({ column, columns, count, onChanged, onOpen }: {
     setBusy(false);
   };
   return (
-    <Popover opened={opened} onChange={setOpened} position='bottom-end' shadow='md' trapFocus onOpen={() => setName(column.title)}>
+    <Popover
+      opened={opened}
+      onChange={setOpened}
+      position='bottom-end'
+      shadow='md'
+      trapFocus
+      onOpen={() => {
+        setName(column.title);
+        setStage(column.stage);
+      }}
+    >
       <Popover.Target>
-        <Tooltip label={column.stage === 'doing' ? 'Rename, move or delete the column' : 'Rename the column'}>
+        <Tooltip label={ownColumn ? 'Rename, move or delete the column' : 'Rename the column'}>
           <ActionIcon variant='subtle' color='gray' size='sm' aria-label={`Change ${column.title}`} onClick={() => setOpened((shown) => !shown)}>
             <TablerIcon name='pencil' size={14} />
           </ActionIcon>
@@ -881,7 +936,13 @@ function ColumnMenu({ column, columns, count, onChanged, onOpen }: {
       <Popover.Dropdown>
         <Stack component='form' onSubmit={submit} gap='xs' w={240}>
           <TextInput size='xs' label='Column name' value={name} onChange={(event) => setName(event.currentTarget.value)} data-autofocus />
-          {column.stage === 'doing' && own.length > 1 && (
+          {ownColumn && (
+            <Stack gap={4}>
+              <Text size='xs' fw={500}>What is in it is</Text>
+              <SegmentedControl size='xs' value={stage} onChange={(value) => setStage(value as TodoColumn['stage'])} data={STAGE_LABELS} />
+            </Stack>
+          )}
+          {ownColumn && own.length > 1 && (
             <Group gap='xs' grow>
               <Button size='xs' variant='default' leftSection={<TablerIcon name='arrow-left' size={14} />} onClick={() => void move(-1)} disabled={busy || at === 0}>
                 Left
@@ -898,7 +959,7 @@ function ColumnMenu({ column, columns, count, onChanged, onOpen }: {
             </Group>
           )}
           <Group justify='space-between' gap='xs'>
-            {column.stage === 'doing'
+            {ownColumn
               ? (
                 <Button size='xs' color='red' leftSection={<TablerIcon name='trash' size={14} />} onClick={() => void remove()} disabled={busy || count > 0}>
                   Delete
@@ -907,7 +968,7 @@ function ColumnMenu({ column, columns, count, onChanged, onOpen }: {
               : <span />}
             <Button size='xs' type='submit' loading={busy} disabled={!name.trim()}>Save</Button>
           </Group>
-          {column.stage === 'doing' && count > 0 && <Text size='xs' c='dimmed'>Move its cards out to delete it.</Text>}
+          {ownColumn && count > 0 && <Text size='xs' c='dimmed'>Move its cards out to delete it.</Text>}
         </Stack>
       </Popover.Dropdown>
     </Popover>
@@ -934,18 +995,21 @@ const PHONE_ADD_ROOM = 72;
  * The line at the foot of Todo that adds an item; on a phone, larger, floating at the foot of the
  * screen over the list, which leaves it room. It takes several lines, pasted or with Shift+Enter:
  * the first is the title and the rest the description. Enter adds it and leaves the line for the next.
+ * On a list with kinds, a choice of kind before it gives the item one, kept for the next.
  */
-function AddCard({ list, onAdded }: { list: string; onAdded: () => void }) {
+function AddCard({ list, kinds, onAdded }: { list: string; kinds?: TodoKind[]; onAdded: () => void }) {
   const phone = usePhone();
   const [text, setText] = useState('');
+  const [kind, setKind] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { title, description } = splitTyped(text);
+  const kindIcon = kindOf(kinds, kind ?? undefined)?.icon;
 
   const add = async (event?: FormEvent) => {
     event?.preventDefault();
     if (!title) return;
     setBusy(true);
-    if (await run(`todo-add ${shq(list)} ${shq(title)}${description ? ` --description ${shq(description)}` : ''}`)) {
+    if (await run(`todo-add ${shq(list)} ${shq(title)}${description ? ` --description ${shq(description)}` : ''}${kind ? ` --kind ${shq(kind)}` : ''}`)) {
       setText('');
       onAdded();
     }
@@ -953,8 +1017,27 @@ function AddCard({ list, onAdded }: { list: string; onAdded: () => void }) {
   };
 
   const form = (
-    <Box component='form' onSubmit={add}>
+    <Group component='form' onSubmit={add} gap={6} wrap='nowrap' align='flex-start'>
+      {kinds?.length
+        ? (
+          <Select
+            size={phone ? 'md' : 'sm'}
+            radius={phone ? 'xl' : undefined}
+            w={phone ? 120 : 104}
+            placeholder='Kind'
+            aria-label='Kind of the new item'
+            clearable
+            data={kinds.map((each) => each.name)}
+            value={kind}
+            onChange={setKind}
+            leftSection={kindIcon ? <TablerIcon name={kindIcon} size={14} /> : undefined}
+            comboboxProps={{ withinPortal: true }}
+            style={{ flex: 'none' }}
+          />
+        )
+        : null}
       <Textarea
+        style={{ flex: 1, minWidth: 0 }}
         size={phone ? 'md' : 'sm'}
         radius={phone ? 'xl' : undefined}
         placeholder='Add an item'
@@ -987,7 +1070,7 @@ function AddCard({ list, onAdded }: { list: string; onAdded: () => void }) {
         }
         rightSectionWidth={phone ? 44 : undefined}
       />
-    </Box>
+    </Group>
   );
   if (!phone) return form;
   return (
@@ -1092,9 +1175,6 @@ function ListBoard({ path, highlight }: { path: string; highlight: string | null
   const byPath = new Map(items.map((item) => [item.path, item]));
   const arranged = dropped ?? arrangementOf(listing.data);
   const cardsOf = (column: TodoColumn): TodoItem[] => (arranged[column.path] ?? []).flatMap((each) => byPath.get(each) ?? []);
-  const done = columns.find((column) => column.stage === 'done')!;
-  const doneCards = cardsOf(done);
-  const pickedDone = doneCards.filter((item) => picked.has(item.path));
 
   const expand = (item: TodoItem, open: boolean) =>
     setExpanded((shown) => {
@@ -1131,7 +1211,7 @@ function ListBoard({ path, highlight }: { path: string; highlight: string | null
     else setDropped(null);
   };
 
-  const archive = async () => {
+  const archive = async (pickedDone: TodoItem[]) => {
     setArchiving(true);
     if (await run(`todo-archive ${pickedDone.map((item) => shq(item.path)).join(' ')}`)) {
       notify({ message: `Archived ${pickedDone.length === 1 ? `"${pickedDone[0].title}"` : `${pickedDone.length} items`}.`, color: 'green' });
@@ -1141,30 +1221,42 @@ function ListBoard({ path, highlight }: { path: string; highlight: string | null
     setArchiving(false);
   };
 
-  const doneControls = doneCards.length > 0 && (
-    <Group gap={4} wrap='nowrap'>
-      {pickedDone.length > 0 && (
-        <Button
-          size='compact-xs'
-          variant='light'
-          leftSection={<TablerIcon name='archive' size={12} />}
-          loading={archiving}
-          onClick={() => void archive()}
-        >
-          Archive {pickedDone.length}
-        </Button>
-      )}
-      <Tooltip label={pickedDone.length === doneCards.length ? 'Pick none' : 'Pick all'}>
-        <Checkbox
-          size='xs'
-          checked={pickedDone.length === doneCards.length}
-          indeterminate={pickedDone.length > 0 && pickedDone.length < doneCards.length}
-          onChange={(event) => setPicked(event.currentTarget.checked ? new Set(doneCards.map((item) => item.path)) : new Set())}
-          aria-label='Pick every done item'
-        />
-      </Tooltip>
-    </Group>
-  );
+  /** The heading's controls of a column that is done: a box to pick all its cards, and Archive once some are picked. */
+  const doneControls = (doneCards: TodoItem[]) => {
+    const pickedDone = doneCards.filter((item) => picked.has(item.path));
+    if (doneCards.length === 0) return null;
+    return (
+      <Group gap={4} wrap='nowrap'>
+        {pickedDone.length > 0 && (
+          <Button
+            size='compact-xs'
+            variant='light'
+            leftSection={<TablerIcon name='archive' size={12} />}
+            loading={archiving}
+            onClick={() => void archive(pickedDone)}
+          >
+            Archive {pickedDone.length}
+          </Button>
+        )}
+        <Tooltip label={pickedDone.length === doneCards.length ? 'Pick none' : 'Pick all'}>
+          <Checkbox
+            size='xs'
+            checked={pickedDone.length === doneCards.length}
+            indeterminate={pickedDone.length > 0 && pickedDone.length < doneCards.length}
+            onChange={(event) => {
+              const on = event.currentTarget.checked;
+              setPicked((shown) => {
+                const next = new Set(shown);
+                for (const item of doneCards) on ? next.add(item.path) : next.delete(item.path);
+                return next;
+              });
+            }}
+            aria-label='Pick every done item'
+          />
+        </Tooltip>
+      </Group>
+    );
+  };
 
   return (
     <DragDropContext
@@ -1183,10 +1275,12 @@ function ListBoard({ path, highlight }: { path: string; highlight: string | null
               index={index}
               title={column.title}
               count={cards.length}
-              edit={column.stage !== 'todo' && <ColumnMenu column={column} columns={columns} count={cards.length} onChanged={changed} onOpen={setEditing} />}
+              edit={column.path !== list.path && (
+                <ColumnMenu list={list.path} column={column} columns={columns} count={cards.length} onChanged={changed} onOpen={setEditing} />
+              )}
               editing={editing === column.path}
-              controls={column.stage === 'done' && doneControls}
-              footer={column.stage === 'todo' && <AddCard list={list.path} onAdded={changed} />}
+              controls={column.stage === 'done' && doneControls(cards)}
+              footer={column.path === list.path && <AddCard list={list.path} kinds={list.kinds} onAdded={changed} />}
             >
               <Droppable droppableId={column.path}>
                 {(droppable) => (
@@ -1204,6 +1298,7 @@ function ListBoard({ path, highlight }: { path: string; highlight: string | null
                                 expand(item, open)}
                               onChanged={changed}
                               stage={column.stage}
+                              kinds={list.kinds}
                               dragHandle={draggable.dragHandleProps}
                               dragging={drag.isDragging}
                               {...(column.stage === 'done'
@@ -1234,24 +1329,26 @@ function ListBoard({ path, highlight }: { path: string; highlight: string | null
 /** An Overview column: the columns of one title on the reader's lists put together, and where each list has it. */
 type MergedColumn = { key: string; title: string; stage: TodoColumn['stage']; paths: Map<string, string> };
 
-/** What puts columns together: Todo with Todo, Done with Done, the others by their title, letter case aside. */
-const mergeKey = (column: TodoColumn): string => column.stage === 'doing' ? `doing:${column.title.trim().toLocaleLowerCase()}` : column.stage;
+/** What puts the columns of the list at `list` together with others': Todo with Todo, Done with Done, the others by their title, letter case aside. */
+const mergeKey = (list: string, column: TodoColumn): string =>
+  column.path === list ? 'todo' : column.path === `${list}/done` ? 'done' : `column:${column.title.trim().toLocaleLowerCase()}`;
 
 const STAGE_RANK = { todo: 0, doing: 1, done: 2 } as const;
 
-/** The columns of `lists` put together: Todo, every other title in the order first met, then Done. */
+/** The columns of `lists` put together: Todo, every other title by its stage and then in the order first met, then Done. */
 const mergeColumns = (lists: TodoList[]): MergedColumn[] => {
   const merged = new Map<string, MergedColumn>();
   for (const list of lists) {
     for (const column of list.columns ?? []) {
-      const key = mergeKey(column);
-      const entry = merged.get(key) ??
-        { key, title: column.stage === 'todo' ? 'Todo' : column.stage === 'done' ? 'Done' : column.title, stage: column.stage, paths: new Map() };
+      const key = mergeKey(list.path, column);
+      const entry = merged.get(key) ?? { key, title: key === 'todo' ? 'Todo' : key === 'done' ? 'Done' : column.title, stage: column.stage, paths: new Map() };
       entry.paths.set(list.path, column.path);
       merged.set(key, entry);
     }
   }
-  return [...merged.values()].sort((a, b) => STAGE_RANK[a.stage] - STAGE_RANK[b.stage]);
+  // Todo first and Done last; between them the others by their stage, then as first met.
+  const rank = (column: MergedColumn): number => column.key === 'todo' ? -1 : column.key === 'done' ? 3 : STAGE_RANK[column.stage];
+  return [...merged.values()].sort((a, b) => rank(a) - rank(b));
 };
 
 /**
@@ -1288,6 +1385,7 @@ function OverviewBoard({ lists, onOpen }: { lists: TodoList[]; onOpen: (path: st
   const columns = mergeColumns(lists.filter((list) => items.some((item) => item.list === list.path)));
   const keyOf = new Map(columns.flatMap((column) => [...column.paths.values()].map((path) => [path, column.key] as const)));
   const placed = (item: TodoMine): string => dropped[item.path] ?? keyOf.get(item.column) ?? item.stage;
+  const kindsOf = new Map(lists.map((list) => [list.path, list.kinds]));
   const listOf = (path: string) => items.find((item) => item.path === path)?.list ?? null;
 
   const drop = async ({ source, destination, draggableId }: DropResult) => {
@@ -1344,6 +1442,7 @@ function OverviewBoard({ lists, onOpen }: { lists: TodoList[]; onOpen: (path: st
                               stage={item.stage}
                               dragHandle={draggable.dragHandleProps}
                               dragging={drag.isDragging}
+                              kinds={kindsOf.get(item.list)}
                               prefix={item.listTitle}
                               onPrefix={() =>
                                 onOpen(item.list)}

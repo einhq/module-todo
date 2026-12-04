@@ -1,0 +1,34 @@
+#!ts
+/** todo-history — what has happened to a todo item, from the audit trail: who added, changed and moved it, and when. */
+import type { CmdReturn, Command } from '@ein/client';
+import type { TodoHistoryEntry } from '@todo/api';
+import { fail, itemHistory } from '@todo/store';
+
+const todoHistory = async (cmd: Command): CmdReturn => {
+  try {
+    const history = await itemHistory(cmd, cmd.args[0]);
+    if (cmd.json) await cmd.writeJSON(history satisfies TodoHistoryEntry[]);
+    else {
+      for (const entry of history) {
+        const what = entry.what === 'moved' ? `moved from ${entry.from} to ${entry.to}` : entry.what === 'renamed' ? `renamed from ${entry.from} to ${entry.to}` : entry.what;
+        await cmd.writeLn(`${entry.at}  ${(entry.by ?? '?').padEnd(10)} ${what}`);
+      }
+    }
+    return 0;
+  } catch (error) {
+    return await fail(cmd, 'todo-history', error);
+  }
+};
+
+todoHistory.spec = {
+  name: 'todo-history',
+  effect: 'read' as const,
+  description:
+    'Show what has happened to a todo item, oldest first, as the audit trail recorded it: who added it, changed its text, moved it between columns or renamed it, and when. What changed in its text is not recorded; its comments say when they were written themselves',
+  args: [{ name: 'item', type: 'path' as const, description: 'the item, by its path or its number such as ABC-42' }],
+  flags: [],
+  examples: ['todo-history GDN-7'],
+  returns: "One entry per step, oldest first: at, by (a username), what (added, edited, moved or renamed), and from and to: a move's columns, a rename's names.",
+};
+
+export default todoHistory;

@@ -1,0 +1,74 @@
+#!ts
+/** todo-list-set — a todo list's settings: the key its items are numbered by, and its kinds of item. */
+import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import { parse as parseYaml } from '@std/yaml';
+import type { TodoList } from '@todo/api';
+import { DEFAULT_KINDS, fail, type ListChange, setList, TodoError } from '@todo/store';
+
+const todoListSet = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { string: ['key', 'kinds'], boolean: ['no-key', 'no-kinds', 'default-kinds'], unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
+  try {
+    const change: ListChange = {};
+    if (flags.key !== undefined && flags['no-key']) throw new TodoError('--key and --no-key say opposite things');
+    if ([flags.kinds !== undefined, flags['no-kinds'], flags['default-kinds']].filter(Boolean).length > 1) {
+      throw new TodoError('give one of --kinds, --default-kinds and --no-kinds');
+    }
+    if (flags.key !== undefined) change.key = flags.key;
+    if (flags['no-key']) change.key = null;
+    if (flags.kinds !== undefined) {
+      const text = flags.kinds === '-' ? await cmd.stdin.text() : flags.kinds;
+      try {
+        change.kinds = parseYaml(text);
+      } catch (error) {
+        throw new TodoError(`--kinds is not YAML or JSON: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (flags['default-kinds']) change.kinds = DEFAULT_KINDS;
+    if (flags['no-kinds']) change.kinds = null;
+    if (Object.keys(change).length === 0) throw new TodoError('nothing to change: give --key, --no-key, --kinds, --default-kinds or --no-kinds');
+
+    const list = await setList(cmd, flags._[0] === undefined ? undefined : String(flags._[0]), change);
+    if (cmd.json) await cmd.writeJSON(list satisfies TodoList);
+    else {
+      await cmd.writeLn(`${list.title}${list.key ? `  key ${list.key}` : ''}`);
+      for (const kind of list.kinds ?? []) {
+        const under = kind.under === undefined ? 'under any item' : kind.under.length === 0 ? 'under no item' : `under ${kind.under.join(' or ')}`;
+        await cmd.writeLn(`  ${kind.name}  ${under}${kind.under?.length && kind.alone !== false ? ', or on its own' : ''}`);
+      }
+    }
+    return 0;
+  } catch (error) {
+    return await fail(cmd, 'todo-list-set', error);
+  }
+};
+
+todoListSet.spec = {
+  name: 'todo-list-set',
+  effect: 'write' as const,
+  description:
+    "Change a todo list's settings: the key that numbers each item added from then on (ABC-1, ABC-2, …), and the kinds of item it has, each with a colour, an icon and the kinds it may sit under. Items already there are left as they are",
+  args: [{ name: 'list', type: 'path' as const, description: 'the list, by its path' }],
+  flags: [
+    { name: 'key', type: 'string' as const, description: 'a letter and then up to nine letters or digits, such as ABC' },
+    { name: 'no-key', type: 'bool' as const, description: 'number no more items' },
+    {
+      name: 'kinds',
+      type: 'string' as const,
+      description:
+        "the kinds, as a YAML or JSON list, - to read it from stdin: each a name, and if you like a color (blue, grape, …), an icon's name, under (the kinds it may sit under; [] for none, left out for any) and alone (false when it must sit under one)",
+    },
+    { name: 'default-kinds', type: 'bool' as const, description: 'the kinds Group and Item, an Item sitting under a Group or on its own' },
+    { name: 'no-kinds', type: 'bool' as const, description: 'no kinds of item; what items say of theirs is left' },
+  ],
+  examples: [
+    'todo-list-set /groups/users/todos/Garden --key GDN --default-kinds',
+    `todo-list-set ~/todos/Renovation --kinds '[{name: Room, icon: home, under: []}, {name: Job, under: [Room], alone: false}]'`,
+    'todo-list-set ~/todos/Renovation --kinds - < kinds.yaml',
+  ],
+  returns: 'The list as it is now: path, title, group, open, total, key and kinds.',
+};
+
+export default todoListSet;

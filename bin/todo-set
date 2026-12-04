@@ -1,5 +1,5 @@
 #!ts
-/** todo-set — change an item's title, description, due day or assignee. */
+/** todo-set — change an item's title, description, due day, assignee, kind or parent. */
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
 import type { TodoItem } from '@todo/api';
@@ -7,7 +7,11 @@ import { fail, type ItemChange, itemLine, TodoError, updateItem } from '@todo/st
 
 const todoSet = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
-  const flags = parseArgs(cmd.args, { string: ['title', 'description', 'due', 'assignee'], boolean: ['no-due', 'no-assignee'], unknown: collectUnknownFlags(unknown) });
+  const flags = parseArgs(cmd.args, {
+    string: ['title', 'description', 'due', 'assignee', 'kind', 'parent'],
+    boolean: ['no-due', 'no-assignee', 'no-kind', 'no-parent'],
+    unknown: collectUnknownFlags(unknown),
+  });
   if (await reportUnknownFlags(cmd, unknown)) return 1;
   try {
     const change: ItemChange = {};
@@ -19,7 +23,14 @@ const todoSet = async (cmd: Command): CmdReturn => {
     if (flags['no-due']) change.due = null;
     if (flags.assignee !== undefined) change.assignee = flags.assignee;
     if (flags['no-assignee']) change.assignee = null;
-    if (Object.keys(change).length === 0) throw new TodoError('nothing to change: give --title, --description, --due, --no-due, --assignee or --no-assignee');
+    for (const field of ['kind', 'parent'] as const) {
+      if (flags[field] !== undefined && flags[`no-${field}`]) throw new TodoError(`--${field} and --no-${field} say opposite things`);
+      if (flags[field] !== undefined) change[field] = flags[field];
+      if (flags[`no-${field}`]) change[field] = null;
+    }
+    if (Object.keys(change).length === 0) {
+      throw new TodoError('nothing to change: give --title, --description, --due, --no-due, --assignee, --no-assignee, --kind, --no-kind, --parent or --no-parent');
+    }
 
     const changed = await updateItem(cmd, flags._[0] === undefined ? '' : String(flags._[0]), change);
     if (cmd.json) await cmd.writeJSON(changed satisfies TodoItem);
@@ -33,8 +44,9 @@ const todoSet = async (cmd: Command): CmdReturn => {
 todoSet.spec = {
   name: 'todo-set',
   effect: 'write' as const,
-  description: "Change a todo item's title, its description, the day it is due, or who is to do it",
-  args: [{ name: 'item', type: 'path' as const, description: 'the item, by its path' }],
+  description:
+    "Change a todo item's title, its description, the day it is due, who is to do it, its kind or the item it sits under. A kind or parent is checked against the list's kinds",
+  args: [{ name: 'item', type: 'path' as const, description: 'the item, by its path or, on a list with a key, its number such as ABC-42' }],
   flags: [
     { name: 'title', type: 'string' as const, description: 'its new title' },
     { name: 'description', type: 'string' as const, description: 'what the file says under the title, in markdown, in place of what it said; empty for none' },
@@ -42,8 +54,12 @@ todoSet.spec = {
     { name: 'no-due', type: 'bool' as const, description: 'it is due on no particular day' },
     { name: 'assignee', type: 'user' as const, description: "who is to do it: a member of the list's group, or you on a list of your own" },
     { name: 'no-assignee', type: 'bool' as const, description: "it is nobody in particular's" },
+    { name: 'kind', type: 'string' as const, description: "its kind, one of the list's kinds" },
+    { name: 'no-kind', type: 'bool' as const, description: 'it is of no kind' },
+    { name: 'parent', type: 'string' as const, description: 'the item of the same list it sits under: by its path, its number such as ABC-12, or its file name' },
+    { name: 'no-parent', type: 'bool' as const, description: 'it sits under no other item' },
   ],
-  examples: ['todo-set /groups/users/todos/Shopping/2026-11-05-140322.md --due 2026-11-20 --assignee anna'],
+  examples: ['todo-set /groups/users/todos/Shopping/2026-11-05-140322.md --due 2026-11-20 --assignee anna', 'todo-set GDN-7 --parent GDN-3'],
   returns: 'The item as it is now.',
 };
 

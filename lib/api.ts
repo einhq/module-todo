@@ -16,6 +16,27 @@ export type TodoList = {
   total: number;
   /** Its columns in their order, as `todo-lists` answers it. */
   columns?: TodoColumn[];
+  /** What its items are numbered by, such as `ABC`: its folder's `key` attr. A list without one numbers nothing. */
+  key?: string;
+  /** The kinds of item it has, from its folder's `kinds` attr; absent when it has none. */
+  kinds?: TodoKind[];
+};
+
+/**
+ * A kind of item a list may have, such as Group and Item. An item says its kind in its front
+ * matter (`kind:`); the rules of where it may sit are checked whenever an item's kind or parent is
+ * written.
+ */
+export type TodoKind = {
+  name: string;
+  /** A colour of the app's palette, such as `blue` or `grape`. */
+  color?: string;
+  /** An icon's name, such as `folder` or `bug`. */
+  icon?: string;
+  /** The kinds of item it may sit under. Absent, under an item of any kind; empty, under none. */
+  under?: string[];
+  /** Whether it may stand on its own, with no parent; absent means it may. */
+  alone?: boolean;
 };
 
 /**
@@ -27,8 +48,13 @@ export type TodoColumn = {
   path: string;
   /** Todo for the list itself; else the folder's `name` attr, or its name (Done for `done/`). */
   title: string;
-  /** Not started, started, or done. */
+  /**
+   * Not started, started, or done: todo for the list itself, done for `done/`, and for any other
+   * folder its `stage` attr, else doing. An item in a column that is done is done.
+   */
   stage: 'todo' | 'doing' | 'done';
+  /** The folder's other attrs, those the module does not read itself, when it has any. */
+  attrs?: Record<string, unknown>;
 };
 
 /** One item, as `todo-items`, `todo-mine`, `todo-add` and the other item commands answer it. */
@@ -41,9 +67,27 @@ export type TodoItem = {
   title: string;
   /** What the file says after its title. */
   description?: string;
+  /** Its kind, as its front matter says. */
+  kind?: string;
+  /** Its number on a list with a key, from its front matter. */
+  number?: number;
+  /** Its key and number together, such as `ABC-42`, on a list with a key. */
+  ref?: string;
+  /** The item it sits under, as its front matter names it: by its ref or number, or by its file's name. */
+  parent?: string;
+  /**
+   * Where that item is, when it is on its list's board. Like `children`, it is found only where the
+   * whole board is read: by `todo-items`, `todo-item` and the commands that change an item, and by
+   * `todo-mine --done`.
+   */
+  parentPath?: string;
+  /** How many of its list's items on the board sit under it, and how many of those are done; absent when none do. */
+  children?: { done: number; total: number };
+  /** How many comments it has; absent when it has none. */
+  comments?: number;
   /** When it was added, as an ISO timestamp: when its file was made. */
   added?: string;
-  /** Whether it is in its list's `done/` or `archived/`. */
+  /** Whether it is in a column that is done, its list's `done/` among them, or in `archived/`. */
   done: boolean;
   /** When it was marked done, as an ISO timestamp, when its file says so. */
   doneAt?: string;
@@ -57,6 +101,8 @@ export type TodoItem = {
   order?: number;
   /** What it is about: the softlinks its file holds. */
   links?: TodoLink[];
+  /** The keys of its front matter that the module does not read, as they are: what another module keeps on it. Absent when there are none. */
+  fields?: Record<string, unknown>;
 };
 
 /** A link an item holds to something it is about, such as a picture or an album. */
@@ -79,6 +125,36 @@ export type TodoLink = {
  * column's in their order: by `order`, then as they were added.
  */
 export type TodoListing = { list: TodoList; columns: TodoColumn[]; items: TodoItem[] };
+
+/** `todo-comments`: one comment on an item, a markdown file under the item's `comments/`. */
+export type TodoComment = {
+  path: string;
+  /** The username of whoever wrote it: the file's owner. */
+  author?: string;
+  /** When it was written, as an ISO timestamp: when its file was made. */
+  added?: string;
+  /** When its writer last changed it, as an ISO timestamp. */
+  edited?: string;
+  /** The comment, in markdown. */
+  text: string;
+};
+
+/**
+ * `todo-history`: one thing that happened to an item's file, as the archive's audit trail
+ * recorded it: when it was added, its text changed, it moved between columns, or it was renamed.
+ * What changed in its text is not recorded, only who changed it and when.
+ */
+export type TodoHistoryEntry = {
+  /** When, as an ISO timestamp. */
+  at: string;
+  /** The username of whoever did it, when the account is still there. */
+  by?: string;
+  what: 'added' | 'edited' | 'moved' | 'renamed' | 'changed';
+  /** `moved`: the column it left, or `another list`; `renamed`: its old name. */
+  from?: string;
+  /** `moved`: the column it came to; `renamed`: its new name. */
+  to?: string;
+};
 
 /** `todo-mine` and `todo-about`: an item, with the list and the column it is in. */
 export type TodoMine = TodoItem & { listTitle: string; group?: string; columnTitle: string; stage: TodoColumn['stage'] };

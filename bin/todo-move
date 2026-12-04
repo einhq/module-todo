@@ -24,12 +24,12 @@ todoMove.spec = {
   name: 'todo-move',
   effect: 'write' as const,
   description:
-    "Move a todo item to another column of its list's board, at its end, or put it just before or just after another item, numbering that column's items in their new order. Into done/ it is marked done, out of it not done",
-  args: [{ name: 'item', type: 'path' as const, description: 'the item, by its path' }],
+    "Move a todo item to another column of its list's board, at its end, or put it just before or just after another item, numbering that column's items in their new order. Into done/, or another column that is done, it is marked done, and out of one not done. What sits under it stays where it is",
+  args: [{ name: 'item', type: 'path' as const, description: 'the item, by its path or, on a list with a key, its number such as ABC-42' }],
   flags: [
     { name: 'column', type: 'path' as const, description: 'the column: the list itself (Todo), or a folder in it such as its done/' },
-    { name: 'before', type: 'path' as const, description: 'the item to put it before, in whichever column that is' },
-    { name: 'after', type: 'path' as const, description: 'the item to put it after, in whichever column that is' },
+    { name: 'before', type: 'path' as const, description: 'the item to put it before, in whichever column that is: by its path, its number or its file name' },
+    { name: 'after', type: 'path' as const, description: 'the item to put it after, in whichever column that is: by its path, its number or its file name' },
   ],
   examples: [
     "todo-move /groups/users/todos/Shopping/2026-11-05-140322.md --column '/groups/users/todos/Shopping/In the basket'",

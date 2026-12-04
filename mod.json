@@ -1,11 +1,16 @@
 {
   "name": "todo",
-  "version": "0.8.1",
-  "description": "Todo lists, personal or shared within a group: items with a due date and someone to do them, shown on Home when they fall due, and on a dashboard",
+  "version": "0.8.2",
+  "description": "Todo lists, personal or shared within a group: items with a due date and someone to do them, shown on Home when they fall due, and on a dashboard; for a list that wants them, numbers, kinds of item, items under items, and comments",
   "license": "MIT",
   "coreApi": "^0.15.0",
   "exports": {
-    "./api": "./lib/api.ts"
+    "./api": "./lib/api.ts",
+    "./store": "./lib/store.ts",
+    "./ui/kind": "./ui/components/Kind.tsx",
+    "./ui/face": "./ui/components/Face.tsx",
+    "./ui/comments": "./ui/components/Comments.tsx",
+    "./ui/history": "./ui/components/History.tsx"
   },
   "imports": {
     "@todo/store": "./lib/store.ts",
@@ -19,6 +24,7 @@
       "/todos/new": "ui/pages/new-item.tsx",
       "/todos/new-list": "ui/pages/new-list.tsx",
       "/todos/new-column": "ui/pages/new-column.tsx",
+      "/todos/list-settings": "ui/pages/list-settings.tsx",
       "/todos/item": "ui/pages/edit-item.tsx",
       "/todo-widget": "ui/pages/widget.tsx",
       "/events/todo": "ui/pages/events-todo.tsx",

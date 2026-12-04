@@ -1,21 +1,25 @@
 #!ts
-/** todo-add — an item on a todo list, a markdown file named for when it was added. */
+/** todo-add — an item on a todo list, a markdown file named for when it was added, or for its number on a list with a key. */
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
 import type { TodoItem } from '@todo/api';
-import { addItem, fail, itemLine, listAt } from '@todo/store';
+import { addItem, fail, itemLine, listAt, TodoError } from '@todo/store';
 
 const todoAdd = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
-  const flags = parseArgs(cmd.args, { string: ['description', 'due', 'assignee'], collect: ['link'], unknown: collectUnknownFlags(unknown) });
+  const flags = parseArgs(cmd.args, { string: ['description', 'due', 'assignee', 'kind', 'parent', 'number'], collect: ['link'], unknown: collectUnknownFlags(unknown) });
   if (await reportUnknownFlags(cmd, unknown)) return 1;
   const [list, ...words] = flags._.map(String);
   try {
+    if (flags.number !== undefined && !/^\d+$/.test(flags.number)) throw new TodoError(`--number is a whole number from 1, such as 42; got '${flags.number}'`);
     const item = await addItem(cmd, await listAt(cmd, list), words.join(' '), {
       description: flags.description || undefined,
       due: flags.due || undefined,
       assignee: flags.assignee || undefined,
       links: (flags.link as string[] | undefined)?.map(String),
+      kind: flags.kind || undefined,
+      parent: flags.parent || undefined,
+      ...(flags.number !== undefined ? { number: Number(flags.number) } : {}),
     });
     if (cmd.json) await cmd.writeJSON(item satisfies TodoItem);
     else await cmd.writeLn(itemLine(item));
@@ -28,7 +32,8 @@ const todoAdd = async (cmd: Command): CmdReturn => {
 todoAdd.spec = {
   name: 'todo-add',
   effect: 'write' as const,
-  description: 'Add an item to a todo list, a markdown file named for when it was added, with the day it is due and who is to do it if you like',
+  description:
+    'Add an item to a todo list, a markdown file named for when it was added, with the day it is due, who is to do it, its kind and the item it sits under if you like. On a list with a key it gets the next number, such as ABC-42, or the one --number gives when that is free, and is named for it',
   args: [
     { name: 'list', type: 'path' as const, description: 'the list, by its path' },
     { name: 'title', type: 'string' as const, description: 'what is to be done' },
@@ -38,9 +43,22 @@ todoAdd.spec = {
     { name: 'due', type: 'string' as const, description: 'the day it is due, as YYYY-MM-DD' },
     { name: 'assignee', type: 'user' as const, description: "who is to do it: a member of the list's group, or you on a list of your own" },
     { name: 'link', type: 'path' as const, description: 'what it is about, such as a picture or an album: a softlink under the item', repeatable: true },
+    { name: 'kind', type: 'string' as const, description: "its kind, one of the list's kinds (todo-lists shows them)" },
+    { name: 'parent', type: 'string' as const, description: 'the item of the same list it sits under: by its path, its number such as ABC-12, or its file name' },
+    {
+      name: 'number',
+      type: 'string' as const,
+      description:
+        'on a list with a key, the number it is to have, such as 42 for ABC-42, refused when an item has it or it was given out before; the numbers given out next come after it',
+    },
   ],
-  examples: ['todo-add /groups/users/todos/Shopping Milk', "todo-add ~/todos/'Before the trip' 'Renew the passport' --due 2026-12-01"],
-  returns: 'The new item: path, list, title, done, due, assignee and links.',
+  examples: [
+    'todo-add /groups/users/todos/Shopping Milk',
+    "todo-add ~/todos/'Before the trip' 'Renew the passport' --due 2026-12-01",
+    'todo-add /groups/users/todos/Garden Weed the beds --kind Item --parent GDN-3',
+    "todo-add /groups/users/todos/Garden 'Prune the apple tree' --number 120",
+  ],
+  returns: 'The new item: path, list, title, kind, number and ref, parent, done, due, assignee and links.',
 };
 
 export default todoAdd;

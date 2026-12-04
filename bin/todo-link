@@ -21,7 +21,7 @@ todoLink.spec = {
   effect: 'write' as const,
   description: "Link a todo item to what it is about, such as a picture or an album: a softlink under the item's file, named as what it points at. rm takes one away",
   args: [
-    { name: 'item', type: 'path' as const, description: 'the item, by its path' },
+    { name: 'item', type: 'path' as const, description: 'the item, by its path or, on a list with a key, its number such as ABC-42' },
     { name: 'path', type: 'path' as const, description: 'what it is about', variadic: true },
   ],
   flags: [],

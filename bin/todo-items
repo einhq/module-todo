@@ -1,12 +1,16 @@
 #!ts
 /** todo-items — a todo list's board: its columns and their items. */
 import type { CmdReturn, Command } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
 import type { TodoListing } from '@todo/api';
 import { fail, itemLine, readList } from '@todo/store';
 
 const todoItems = async (cmd: Command): CmdReturn => {
+  const unknown: string[] = [];
+  const flags = parseArgs(cmd.args, { string: ['parent'], unknown: collectUnknownFlags(unknown) });
+  if (await reportUnknownFlags(cmd, unknown)) return 1;
   try {
-    const listing = await readList(cmd, cmd.args[0]);
+    const listing = await readList(cmd, flags._[0] === undefined ? undefined : String(flags._[0]), flags.parent);
     if (cmd.json) await cmd.writeJSON(listing satisfies TodoListing);
     else {
       for (const column of listing.columns) {
@@ -26,10 +30,10 @@ todoItems.spec = {
   description:
     "Show a todo list's board: its columns, Todo (the list itself), each folder in it, then Done (its done/), and the items of each in their order. archived/ is left out",
   args: [{ name: 'list', type: 'path' as const, description: 'the list, by its path' }],
-  flags: [],
-  examples: ['todo-items /groups/users/todos/Shopping'],
+  flags: [{ name: 'parent', type: 'string' as const, description: 'only the items that sit under this one: by its path, its number such as ABC-12, or its file name' }],
+  examples: ['todo-items /groups/users/todos/Shopping', 'todo-items /groups/users/todos/Garden --parent GDN-3'],
   returns:
-    'The list (path, title, group, open, total), its columns (path, title, stage) and their items column by column (path, column, title, description, done, doneAt, doneBy, due, assignee, order, links).',
+    'The list (path, title, group, open, total, key, kinds), its columns (path, title, stage, attrs) and their items column by column (path, column, title, description, kind, number, ref, parent, parentPath, children, comments, done, doneAt, doneBy, due, assignee, order, links, fields).',
 };
 
 export default todoItems;
