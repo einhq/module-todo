@@ -20,6 +20,7 @@
     "@std/yaml": "jsr:@std/yaml@^1.0.11",
     "@todo/api": "./lib/api.ts",
     "@todo/store": "./lib/store.ts",
+    "@todo/ui/board": "./ui/components/Board.tsx",
     "@todo/ui/comments": "./ui/components/Comments.tsx",
     "@todo/ui/face": "./ui/components/Face.tsx",
     "@todo/ui/history": "./ui/components/History.tsx",
