@@ -565,11 +565,24 @@ const listNodeAt = async (cmd: Command, arg: string | undefined): Promise<{ path
 /** The list `arg` names, a path; a `TodoError` when it is not a list the caller can read. */
 export const listAt = async (cmd: Command, arg: string | undefined): Promise<string> => (await listNodeAt(cmd, arg)).path;
 
-/** The list at `path`, whose folder has `attrs`, with its columns and their items, column by column, each with its parent and children. */
+/** How many times a board is read again when an item was moved while it was read. */
+const REREADS = 5;
+
+/**
+ * The list at `path`, whose folder has `attrs`, with its columns and their items, column by column,
+ * each with its parent and children. An item moved or deleted between the listing and the reading of
+ * its file has the board read again.
+ */
 const readBoard = async (cmd: Command, path: string, attrs: NodeAttrs): Promise<{ list: TodoList; columns: TodoColumn[]; items: TodoItem[] }> => {
-  const [{ columns, listed }] = await readBoards(cmd, [path]);
-  const { open, total } = countOf(columns, listed);
-  return { list: listOf(path, open, total, attrs), columns, items: withFamily(await readColumns(cmd, path, columns, listed, keyOf(attrs))) };
+  for (let tries = 0;; tries++) {
+    const [{ columns, listed }] = await readBoards(cmd, [path]);
+    const { open, total } = countOf(columns, listed);
+    try {
+      return { list: listOf(path, open, total, attrs), columns, items: withFamily(await readColumns(cmd, path, columns, listed, keyOf(attrs))) };
+    } catch (error) {
+      if (!(error instanceof NodeNotFoundError) || tries >= REREADS) throw error;
+    }
+  }
 };
 
 /**
