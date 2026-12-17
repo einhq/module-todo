@@ -55,6 +55,16 @@ Deno.test({ name: 'todo lists', sanitizeResources: false, sanitizeOps: false }, 
       await assertRejects(() => cleo.execJson('todo-list-create Mine --group family'));
     });
 
+    await t.step('an item written by hand after its board was read is read anew, and two that say the same are each their own', async () => {
+      const { path } = await anna.execJson<TodoList>("todo-list-create 'By hand'");
+      const read = async () => (await anna.execJson<TodoListing>(`todo-items ${shq(path)}`)).items.map((item) => [basename(item.path), item.title, item.assignee]);
+      await anna.execString(`printf '# Same\\n' > ${shq(`${path}/a.md`)} && printf '# Same\\n' > ${shq(`${path}/b.md`)}`);
+      assertEquals((await read()).sort(), [['a.md', 'Same', undefined], ['b.md', 'Same', undefined]]);
+      await anna.execString(`printf '%s\\nassignee: anna\\n%s\\n# Else\\n' --- --- > ${shq(`${path}/a.md`)}`);
+      assertEquals((await read()).sort(), [['a.md', 'Else', 'anna'], ['b.md', 'Same', undefined]]);
+      await anna.execString(`rm -r ${shq(path)}`);
+    });
+
     await t.step("a list's name is its title, so a second of the same title is refused", async () => {
       await assertRejects(() => bo.execJson<TodoList>('todo-list-create Shopping --group family'));
     });

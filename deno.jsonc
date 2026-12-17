@@ -16,6 +16,7 @@
     "@mantine/hooks": "npm:@mantine/hooks@9.8.2",
     "@preact/signals-react": "npm:@preact/signals-react@^3.12.0",
     "@std/assert": "jsr:@std/assert@^1.0.16",
+    "@std/encoding": "jsr:@std/encoding@^1.0.10",
     "@std/path": "jsr:@std/path@^1.1.3",
     "@std/yaml": "jsr:@std/yaml@^1.0.11",
     "@todo/api": "./lib/api.ts",

@@ -27,6 +27,7 @@
  * for each in the list's hidden `.numbers/`, which only one writer can make; a number taken by
  * hand raises the last one given out, so the next handed out comes after it.
  */
+import { encodeHex } from '@std/encoding/hex';
 import { basename, dirname, resolve } from '@std/path';
 import { parse as parseYaml, stringify as stringifyYaml } from '@std/yaml';
 import { ADMIN_ACCESS, type Command, NodeAlreadyExistsError, type NodeAttrs, type NodeChildEntry, NodeNotFoundError, SYSTEM_TIME_ZONE, type UserAttrs } from '@ein/client';
@@ -97,7 +98,7 @@ const ITEM_MIMETYPE = 'text/markdown';
 /** A reader's own lists: closed to everyone else, so neither they nor search see them. */
 const PERSONAL_MODE = 0o700;
 
-type FileAttrs = { mimetype?: string; name?: unknown };
+type FileAttrs = { mimetype?: string; name?: unknown; sha256?: string };
 
 /** A node's type, as a softlink's own node has it. */
 const SOFTLINK_TYPE = 'softlink';
@@ -324,6 +325,40 @@ const writeText = async (cmd: Command, path: string, text: string): Promise<void
   }
 };
 
+/** How many characters of items' text `parsed` keeps together. */
+const PARSED_CHARS = 32_000_000;
+
+/** Items' files as parsed, by the `sha256` of their content, the longest unused first; shared by everyone who reads them, so never changed. */
+const parsed = new Map<string, { doc: ItemDoc; chars: number }>();
+let parsedChars = 0;
+
+/**
+ * The file at `path`, a listed entry's, parsed: opened only when its content, by the hash the
+ * listing gives it, has not been read before, since a board is read whole each time and few of its
+ * files change. The listing holds only what the caller may read.
+ */
+const readDoc = async (cmd: Command, path: string, { sha256 }: FileAttrs): Promise<ItemDoc> => {
+  const kept = sha256 ? parsed.get(sha256) : undefined;
+  if (kept) {
+    parsed.delete(sha256!);
+    parsed.set(sha256!, kept);
+    return kept.doc;
+  }
+  const text = await readText(cmd, path);
+  const doc = parseItem(text);
+  // A file written since it was listed is not the content the hash names.
+  if (sha256 && !parsed.has(sha256) && encodeHex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))) === sha256) {
+    parsed.set(sha256, { doc, chars: text.length });
+    parsedChars += text.length;
+    for (const [key, { chars }] of parsed) {
+      if (parsedChars <= PARSED_CHARS) break;
+      parsed.delete(key);
+      parsedChars -= chars;
+    }
+  }
+  return doc;
+};
+
 /** The items at `place` among `entries`, a listing of its column, read with their links, in their order. */
 const readItems = async (cmd: Command, place: Place, entries: NodeChildEntry<FileAttrs>[]): Promise<TodoItem[]> => {
   const dir = place.column;
@@ -335,8 +370,8 @@ const readItems = async (cmd: Command, place: Place, entries: NodeChildEntry<Fil
   const read = await Promise.all(items.map(async (entry) => {
     const path = `${dir}/${entry.name}`;
     const held = childrenOf.get(path) ?? [];
-    const [text, links] = await Promise.all([readText(cmd, path), linksIn(cmd, path, held)]);
-    return itemOf(place, path, parseItem(text), { links, comments: commentCount(held) }, entry.node.props.birthtime?.timestamp);
+    const [doc, links] = await Promise.all([readDoc(cmd, path, entry.node.attrs), linksIn(cmd, path, held)]);
+    return itemOf(place, path, doc, { links, comments: commentCount(held) }, entry.node.props.birthtime?.timestamp);
   }));
   return read.sort(byOrder);
 };
