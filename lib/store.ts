@@ -1285,9 +1285,24 @@ const columnAt = async (cmd: Command, list: string, arg: string): Promise<string
 type MoveTarget = { column?: string; before?: string; after?: string };
 
 /**
+ * The order an item can take at `at` among `others`, the rest of its column in order, leaving theirs
+ * as they are; undefined when there is no such number and the column has to be numbered anew.
+ */
+const orderAt = (others: TodoItem[], at: number): number | undefined => {
+  const before = others[at - 1];
+  const after = others[at]?.order;
+  if (!before) return after === undefined ? 1 : after - 1;
+  if (before.order === undefined) return undefined;
+  if (after === undefined) return before.order + 1;
+  const between = after - before.order > 1 ? before.order + 1 : (before.order + after) / 2;
+  return between > before.order && between < after ? between : undefined;
+};
+
+/**
  * Put the item at `arg` into a column of its list, at its end, or just before or just after another
- * item, in that item's column; then number every item of that column from 1 in its new order,
- * writing only those whose number changed. Into a column that is done it is marked done, out of one not done.
+ * item, in that item's column. It takes an order between its neighbours', and only its file is
+ * written, as a column can hold thousands of items; where there is no number between them, the column
+ * is numbered from 1. Into a column that is done it is marked done, out of one not done.
  */
 export const moveItem = async (cmd: Command, arg: string, target: MoveTarget): Promise<TodoItem> => {
   const moving = await itemAt(cmd, arg);
@@ -1316,12 +1331,14 @@ export const moveItem = async (cmd: Command, arg: string, target: MoveTarget): P
     .filter((each) => each.path !== path);
   const at = beside === undefined ? others.length : others.findIndex((each) => each.path === beside);
   if (at === -1) throw new TodoError(`${beside}: not an item of the column`);
-  const ordered = others.map((each) => ({ path: each.path, order: each.order }));
-  ordered.splice(beside !== undefined && target.after !== undefined ? at + 1 : at, 0, { path, order: undefined });
-  for (const [index, each] of ordered.entries()) {
-    if (each.order === index + 1) continue;
+  const index = beside !== undefined && target.after !== undefined ? at + 1 : at;
+  const moved = { path, order: item.order };
+  const order = orderAt(others, index);
+  const numbered = order === undefined ? [...others.slice(0, index), moved, ...others.slice(index)].map((each, i) => ({ ...each, to: i + 1 })) : [{ ...moved, to: order }];
+  for (const each of numbered) {
+    if (each.order === each.to) continue;
     const { doc } = await itemAt(cmd, each.path);
-    await writeText(cmd, each.path, renderItem({ ...doc, meta: { ...doc.meta, order: index + 1 } }));
+    await writeText(cmd, each.path, renderItem({ ...doc, meta: { ...doc.meta, order: each.to } }));
   }
   return readItem(cmd, path);
 };

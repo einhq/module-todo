@@ -24,7 +24,7 @@ todoMove.spec = {
   name: 'todo-move',
   effect: 'write' as const,
   description:
-    "Move a todo item to another column of its list's board, at its end, or put it just before or just after another item, numbering that column's items in their new order. Into done/, or another column that is done, it is marked done, and out of one not done. What sits under it stays where it is",
+    "Move a todo item to another column of its list's board, at its end, or put it just before or just after another item, with an order between its new neighbours'. Into done/, or another column that is done, it is marked done, and out of one not done. What sits under it stays where it is",
   args: [{ name: 'item', type: 'path' as const, description: 'the item, by its path or, on a list with a key, its number such as ABC-42' }],
   flags: [
     { name: 'column', type: 'path' as const, description: 'the column: the list itself (Todo), or a folder in it such as its done/' },

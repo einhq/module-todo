@@ -124,7 +124,7 @@ Deno.test({ name: 'todo lists', sanitizeResources: false, sanitizeOps: false }, 
       await bo.execString(`rm ${shopping}/batteries.md`);
     });
 
-    await t.step('todo-move puts an item before or after another, numbering the open items in their front matter', async () => {
+    await t.step('todo-move puts an item before or after another, writing its order in its front matter alone', async () => {
       const titles = async () => (await anna.execJson<TodoListing>(`todo-items ${shopping}`)).items.filter((item) => !item.done).map((item) => item.title);
       const before = await titles();
       assertEquals(before, ['Milk', 'Rye bread']);
@@ -132,11 +132,31 @@ Deno.test({ name: 'todo lists', sanitizeResources: false, sanitizeOps: false }, 
       const moved = await anna.execJson<TodoItem>(`todo-move ${bread.path} --before ${milk.path}`);
       assertEquals(moved.order, 1);
       assertEquals(await titles(), ['Rye bread', 'Milk']);
-      assertEquals(await anna.execString(`cat ${milk.path}`), '---\norder: 2\n---\n# Milk\n');
+      assertEquals(await anna.execString(`cat ${milk.path}`), '# Milk\n');
       // An item added later, with no order, comes after those that have one.
       await bo.execJson(`todo-add ${shopping} Eggs`);
       assertEquals(await titles(), ['Rye bread', 'Milk', 'Eggs']);
       await assertRejects(() => anna.execJson(`todo-move ${milk.path}`));
+    });
+
+    await t.step('todo-move writes the moved item alone while there is a number between its neighbours', async () => {
+      const list = (await bo.execJson<TodoList>('todo-list-create Chores --group family')).path;
+      for (const title of ['A', 'B', 'C']) await bo.execJson(`todo-add ${list} ${title}`);
+      const items = async () => (await bo.execJson<TodoListing>(`todo-items ${list}`)).items;
+      const orders = async () => (await items()).map((item) => [item.title, item.order]);
+      const [a, b, c] = await items();
+      // At the end of a column nobody has numbered, all of it is.
+      await bo.execJson(`todo-move ${a.path} --column ${list}`);
+      assertEquals(await orders(), [['B', 1], ['C', 2], ['A', 3]]);
+      // Before the first, one less than it has: nothing else is written.
+      await bo.execJson(`todo-move ${a.path} --before ${b.path}`);
+      assertEquals(await orders(), [['A', 0], ['B', 1], ['C', 2]]);
+      // Between two with no whole number between them, halfway.
+      await bo.execJson(`todo-move ${c.path} --after ${a.path}`);
+      assertEquals(await orders(), [['A', 0], ['C', 0.5], ['B', 1]]);
+      await bo.execJson(`todo-move ${a.path} --column ${list}`);
+      assertEquals(await orders(), [['C', 0.5], ['B', 1], ['A', 2]]);
+      await bo.execString(`rm -r ${list}`);
     });
 
     await t.step("a list's folders are its board's columns, named by their name attr, between Todo and Done", async () => {
