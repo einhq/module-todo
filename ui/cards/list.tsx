@@ -2,7 +2,7 @@ import { Checkbox, Group, Skeleton, Stack, Text } from '@mantine/core';
 import { RollingList, TablerIcon } from '@ein/ui/components';
 import { useLocalDay, useNodeEvents, usePolledCommand } from '@ein/ui/hooks';
 import { formatDate, shq } from '@ein/ui/lib';
-import { execCommand, isAuthenticated, notify } from '@ein/ui/signals';
+import { execCommand, mayWrite, notify } from '@ein/ui/signals';
 import { useSignals } from '@preact/signals-react/runtime';
 import { useSearchParams } from 'react-router-dom';
 import type { TodoItem, TodoListing } from '../../lib/api.ts';
@@ -78,7 +78,7 @@ export default function TodoListCard() {
         const tone = days === undefined ? 'dimmed' : days < 0 ? 'red.4' : days === 0 ? 'yellow.4' : 'dimmed';
         return (
           <Group key={item.path} gap='sm' wrap='nowrap' align='center'>
-            {isAuthenticated.value
+            {mayWrite.value
               ? <Checkbox radius='xl' size='sm' color='yellow' aria-label={`${item.title} is done`} onChange={() => void tick(item)} />
               : <TablerIcon name='circle' size={16} style={{ color: 'var(--mrx-text-tertiary)', flex: 'none' }} />}
             <Text inherit lineClamp={1} style={{ flex: 1, minWidth: 0 }}>{item.title}</Text>

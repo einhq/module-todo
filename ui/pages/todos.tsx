@@ -23,7 +23,7 @@ import { DragDropContext, Draggable, type DraggableProvidedDragHandleProps, Drop
 import { Dialog, DialogActions, EmptyState, Markdown, PageBar, PageLoader, TablerIcon } from '@ein/ui/components';
 import { useCommand, usePhone } from '@ein/ui/hooks';
 import { formatDate, formatDateTime, plainMarkdown, shq } from '@ein/ui/lib';
-import { execCommand, loadUserConfig, notify, onOutsideEdit, openDialog, userConfigFlag } from '@ein/ui/signals';
+import { execCommand, loadUserConfig, mayWrite, notify, onOutsideEdit, openDialog, userConfigFlag } from '@ein/ui/signals';
 import { useSignals } from '@preact/signals-react/runtime';
 import { type FocusEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -124,10 +124,12 @@ export default function TodosPage() {
           pattern='mixed'
           actions={{
             items: [
-              { label: 'New list', icon: 'list-check', onClick: () => openDialog('/todos/new-list') },
+              ...(mayWrite.value ? [{ label: 'New list', icon: 'list-check', onClick: () => openDialog('/todos/new-list') }] : []),
               ...(listPath
                 ? [
-                  { label: 'New column', icon: 'layout-columns', onClick: () => openDialog(`/todos/new-column?list=${encodeURIComponent(listPath)}`) },
+                  ...(mayWrite.value
+                    ? [{ label: 'New column', icon: 'layout-columns', onClick: () => openDialog(`/todos/new-column?list=${encodeURIComponent(listPath)}`) }]
+                    : []),
                   { label: 'List settings', icon: 'settings', onClick: () => openDialog(`/todos/list-settings?list=${encodeURIComponent(listPath)}`) },
                 ]
                 : []),

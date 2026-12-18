@@ -13,7 +13,7 @@ const fields = (groups: string[]): FormField[] => [
   { key: 'title', label: 'Title', type: 'text', required: true, placeholder: 'Shopping' },
   {
     key: 'group',
-    label: 'Shared with',
+    label: 'Who has access',
     type: 'select',
     required: true,
     description: 'A list of your own is yours alone; a group list is shared with every member of the group.',
