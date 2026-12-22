@@ -26,11 +26,24 @@
  * `parent:` naming it by number or by file name. Numbers are handed out by making a folder named
  * for each in the list's hidden `.numbers/`, which only one writer can make; a number taken by
  * hand raises the last one given out, so the next handed out comes after it.
+ *
+ * An item is changed by rewriting its file, so changes to one list's items are made one at a time
+ * (`alone`), each on what it reads once it is its turn, and a file being rewritten is read by nobody.
  */
 import { encodeHex } from '@std/encoding/hex';
 import { basename, dirname, resolve } from '@std/path';
 import { parse as parseYaml, stringify as stringifyYaml } from '@std/yaml';
-import { ADMIN_ACCESS, type Command, NodeAlreadyExistsError, type NodeAttrs, type NodeChildEntry, NodeNotFoundError, SYSTEM_TIME_ZONE, type UserAttrs } from '@ein/client';
+import {
+  ADMIN_ACCESS,
+  type Command,
+  NodeAccessDeniedError,
+  NodeAlreadyExistsError,
+  type NodeAttrs,
+  type NodeChildEntry,
+  NodeNotFoundError,
+  SYSTEM_TIME_ZONE,
+  type UserAttrs,
+} from '@ein/client';
 import { GROUP_HOMES_PATH, groupHomePath, GROUPS_PATH, USERS_PATH } from '@ein/paths';
 import type { TodoColumn, TodoComment, TodoHistoryEntry, TodoItem, TodoKind, TodoLink, TodoList, TodoMember, TodoMine } from './api.ts';
 
@@ -307,23 +320,51 @@ const linksIn = async (cmd: Command, item: string, entries: NodeChildEntry[]): P
     }),
   );
 
-const readText = async (cmd: Command, path: string): Promise<string> => {
-  const handle = await cmd.sys.vfs.open(cmd.access, path, { mode: 'r' });
+/** The last piece of work given for each path, over or not, which the next one for that path waits for. */
+const turns = new Map<string, Promise<void>>();
+
+/** Run `work` once all the work given before it for `path` is over, whether or not that failed. */
+const inTurn = async <T>(path: string, work: () => Promise<T>): Promise<T> => {
+  const run = (turns.get(path) ?? Promise.resolve()).then(work);
+  const over = run.then(() => {}, () => {});
+  turns.set(path, over);
   try {
-    return await new Response(handle.readable).text();
+    return await run;
   } finally {
-    await handle.close();
+    if (turns.get(path) === over) turns.delete(path);
   }
 };
 
-const writeText = async (cmd: Command, path: string, text: string): Promise<void> => {
-  const handle = await cmd.sys.vfs.open(cmd.access, path, { mode: 'w' });
-  try {
-    await handle.write(new TextEncoder().encode(text));
-  } finally {
-    await handle.close();
-  }
-};
+/**
+ * Run `work`, which changes items of the lists at `lists`, when no other change to their items is
+ * under way: what it reads of them holds until it has written. Not to be called from within `work`,
+ * which would wait for itself. The lists are taken in one order, so two calls never wait for each other.
+ */
+const alone = async <T>(lists: string[], work: () => Promise<T>): Promise<T> => await [...new Set(lists)].sort().reduceRight((next, list) => () => inTurn(list, next), work)();
+
+/** The text of the file at `path`, as it was before or after any `writeText` of it, never in between. */
+const readText = (cmd: Command, path: string): Promise<string> =>
+  inTurn(path, async () => {
+    const handle = await cmd.sys.vfs.open(cmd.access, path, { mode: 'r' });
+    try {
+      return await new Response(handle.readable).text();
+    } finally {
+      await handle.close();
+    }
+  });
+
+/** Put `text` in place of what the file at `path` holds; `make`, when the file is not there yet, makes it first. */
+const writeText = (cmd: Command, path: string, text: string, make?: () => Promise<unknown>): Promise<void> =>
+  inTurn(path, async () => {
+    await make?.();
+    // Opening it empties it, before the text is written: `readText` waits for both.
+    const handle = await cmd.sys.vfs.open(cmd.access, path, { mode: 'w' });
+    try {
+      await handle.write(new TextEncoder().encode(text));
+    } finally {
+      await handle.close();
+    }
+  });
 
 /** How many characters of items' text `parsed` keeps together. */
 const PARSED_CHARS = 32_000_000;
@@ -773,17 +814,30 @@ type Found = { item: TodoItem; doc: ItemDoc; listAttrs: NodeAttrs };
 /**
  * The item `arg` names, with its text; a `TodoError` when it is not an item the caller can read.
  * `arg` is the item's path, or where it is not one, a ref or number of the list its folder is,
- * such as `<list>/ABC-42`, or a ref alone of whichever of the caller's lists has that key.
+ * such as `<list>/ABC-42`, or a ref alone of whichever of the caller's lists has that key. The path
+ * of an item named for its ref goes on naming it when it has moved to another column.
  */
 const itemAt = async (cmd: Command, arg: string | undefined): Promise<Found> => {
   if (!arg) throw new TodoError('missing item');
-  const path = await itemPath(cmd, arg);
-  let node;
-  try {
-    node = await cmd.sys.vfs.get<FileAttrs>(cmd.access, path);
-  } catch {
-    throw new TodoError(`${path}: no such item`);
+  let path = await itemPath(cmd, arg);
+  for (let tries = 0;; tries++) {
+    try {
+      return await itemIn(cmd, path);
+    } catch (error) {
+      if (!(error instanceof NodeNotFoundError)) throw error;
+      // It may have been moved since it was found.
+      const now = await itemPath(cmd, arg);
+      if (now === path || tries >= REREADS) throw new TodoError(`${path}: no such item`);
+      path = now;
+    }
   }
+};
+
+/** The item whose file is at `path`, with its text; a `TodoError` when it is no item, a `NodeNotFoundError` when it is gone. */
+const itemIn = async (cmd: Command, path: string): Promise<Found> => {
+  const node = await cmd.sys.vfs.get<FileAttrs>(cmd.access, path).catch((error) => {
+    throw error instanceof NodeAccessDeniedError ? new TodoError(`${path}: no such item`) : error;
+  });
   const found = await placeOf(cmd, path).catch(() => undefined);
   if (!found || !isItem({ node, name: basename(path), childCount: 0 })) throw new TodoError(`${path}: not a todo item`);
   const [text, entries] = await Promise.all([readText(cmd, path), children(cmd, path)]);
@@ -792,14 +846,22 @@ const itemAt = async (cmd: Command, arg: string | undefined): Promise<Found> => 
   return { item: itemOf(found.place, path, doc, { links, comments: commentCount(entries) }, node.props.birthtime?.timestamp), doc, listAttrs: found.listAttrs };
 };
 
+/** Run `change` on the item `arg` names, as `itemAt` finds it when no other change to its list's items is under way. */
+const changing = async <T>(cmd: Command, arg: string | undefined, change: (found: Found) => Promise<T>): Promise<T> => {
+  const { item } = await itemAt(cmd, arg);
+  return await alone([item.list], async () => await change(await itemAt(cmd, arg)));
+};
+
 /** The path `arg` names as an item: a path that is there, else an item a ref or number names (see `itemAt`). */
 const itemPath = async (cmd: Command, arg: string): Promise<string> => {
   const path = resolve(cmd.cwd, arg);
   if (await cmd.sys.vfs.exists(cmd.access, path)) return path;
-  const list = dirname(path);
-  if (isRoot(cmd, dirname(list))) {
+  const dir = dirname(path);
+  // In a column's folder only a file named for its item's ref says which item it was: no other has its number.
+  const [list, name] = isRoot(cmd, dirname(dir)) ? [dir, basename(path)] : [dirname(dir), stem(basename(path))];
+  if (isRoot(cmd, dirname(list)) && (list === dir || REF_PATTERN.test(name))) {
     const node = await cmd.sys.vfs.get(cmd.access, list).catch(() => undefined);
-    const found = node && await findInList(cmd, list, node.attrs, basename(path));
+    const found = node && await findInList(cmd, list, node.attrs, name);
     if (found) return found;
   }
   const ref = REF_PATTERN.exec(arg);
@@ -834,7 +896,7 @@ const findInList = async (cmd: Command, list: string, attrs: NodeAttrs, name: st
   // A numbered item whose file was renamed is found by its front matter.
   for (const dir of dirs) {
     for (const entry of entriesOf(dir)) {
-      if (numberOf(parseItem(await readText(cmd, `${dir}/${entry.name}`)).meta.number) === number) return `${dir}/${entry.name}`;
+      if (numberOf((await readDoc(cmd, `${dir}/${entry.name}`, entry.node.attrs)).meta.number) === number) return `${dir}/${entry.name}`;
     }
   }
   return undefined;
@@ -1032,6 +1094,10 @@ const highestNumber = async (cmd: Command, list: string, attrs: NodeAttrs): Prom
   return Math.max(0, ...[...items, ...archived].map((item) => item.number ?? 0));
 };
 
+/** Make the file `name` in the folder `dir` that an item or a comment is to be written in, owned as `props` say. */
+const makeFile = async (cmd: Command, dir: string, name: string, props: { uid?: number } = {}): Promise<unknown> =>
+  await cmd.sys.vfs.create(cmd.access, 'file', dir, name, { props: { tier: 'db', ...props }, attrs: { name, mimetype: ITEM_MIMETYPE, size: 0 } });
+
 /**
  * Add an item titled `title` to the list at `list`, with `description` under its title if it has
  * one: named for now, or on a list with a key given the next number, or `number` when it is free,
@@ -1045,21 +1111,23 @@ export const addItem = async (
 ): Promise<TodoItem> => {
   const name = title.trim();
   if (!name) throw new TodoError('an item needs a title');
-  const { attrs } = await listNodeAt(cmd, list);
-  const meta: Record<string, unknown> = {};
-  if (extra.kind !== undefined || extra.parent !== undefined) Object.assign(meta, await familyOf(cmd, list, attrs, undefined, { kind: extra.kind, parent: extra.parent }));
-  if (extra.due) meta.due = dueDay(extra.due);
-  if (extra.assignee) meta.assignee = await assignable(cmd, list, extra.assignee);
-  const targets = await linkable(cmd, extra.links ?? []);
-  const key = keyOf(attrs);
-  if (extra.number !== undefined && !key) throw new TodoError(`${list} has no key, so its items have no numbers; todo-list-set --key gives it one`);
-  const number = key ? extra.number !== undefined ? await takeNumber(cmd, list, attrs, key, extra.number) : await nextNumber(cmd, list, attrs) : undefined;
-  // The name is free in done/ too, so the item can be ticked off and back without being renamed.
-  const file = await freeName(cmd, [list, `${list}/${DONE_DIR}`], number === undefined ? addedName() : `${refOf(number, key)}.md`);
-  await cmd.sys.vfs.create(cmd.access, 'file', list, file, { props: { tier: 'db' }, attrs: { name: file, mimetype: ITEM_MIMETYPE, size: 0 } });
-  await writeText(cmd, `${list}/${file}`, renderItem({ meta: number === undefined ? meta : { number, ...meta }, body: withDescription(name, extra.description ?? '') }));
-  await makeLinks(cmd, `${list}/${file}`, targets);
-  return readItem(cmd, `${list}/${file}`);
+  return await alone([list], async () => {
+    const { attrs } = await listNodeAt(cmd, list);
+    const meta: Record<string, unknown> = {};
+    if (extra.kind !== undefined || extra.parent !== undefined) Object.assign(meta, await familyOf(cmd, list, attrs, undefined, { kind: extra.kind, parent: extra.parent }));
+    if (extra.due) meta.due = dueDay(extra.due);
+    if (extra.assignee) meta.assignee = await assignable(cmd, list, extra.assignee);
+    const targets = await linkable(cmd, extra.links ?? []);
+    const key = keyOf(attrs);
+    if (extra.number !== undefined && !key) throw new TodoError(`${list} has no key, so its items have no numbers; todo-list-set --key gives it one`);
+    const number = key ? extra.number !== undefined ? await takeNumber(cmd, list, attrs, key, extra.number) : await nextNumber(cmd, list, attrs) : undefined;
+    // The name is free in done/ too, so the item can be ticked off and back without being renamed.
+    const file = await freeName(cmd, [list, `${list}/${DONE_DIR}`], number === undefined ? addedName() : `${refOf(number, key)}.md`);
+    const text = renderItem({ meta: number === undefined ? meta : { number, ...meta }, body: withDescription(name, extra.description ?? '') });
+    await writeText(cmd, `${list}/${file}`, text, () => makeFile(cmd, list, file));
+    await makeLinks(cmd, `${list}/${file}`, targets);
+    return readItem(cmd, `${list}/${file}`);
+  });
 };
 
 /**
@@ -1099,6 +1167,12 @@ export type ItemPutResult = { number: number; path: string; what: 'made' | 'chan
  * Answers what was done with each, in their order, with how many comments one already there has.
  */
 export const putItems = async (cmd: Command, list: string, puts: ItemPut[]): Promise<ItemPutResult[]> => {
+  const path = await listAt(cmd, list);
+  return await alone([path], () => putOn(cmd, path, puts));
+};
+
+/** What `putItems` does, once it is the turn of the list at `list`. */
+const putOn = async (cmd: Command, list: string, puts: ItemPut[]): Promise<ItemPutResult[]> => {
   const { path, attrs } = await listNodeAt(cmd, list);
   const key = keyOf(attrs);
   if (!key) throw new TodoError(`${path} has no key, so its items have no numbers; todo-list-set --key gives it one`);
@@ -1201,8 +1275,7 @@ export const putItems = async (cmd: Command, list: string, puts: ItemPut[]): Pro
         if (!(error instanceof NodeAlreadyExistsError)) throw error;
       });
       const name = freeIn(column === path ? [path, `${path}/${DONE_DIR}`] : [column], `${refOf(put.number, key)}.md`);
-      await cmd.sys.vfs.create(cmd.access, 'file', column, name, { props: { tier: 'db' }, attrs: { name, mimetype: ITEM_MIMETYPE, size: 0 } });
-      await writeText(cmd, `${column}/${name}`, text);
+      await writeText(cmd, `${column}/${name}`, text, () => makeFile(cmd, column, name));
       return { number: put.number, path: `${column}/${name}`, what: 'made' };
     }
     let at = item.path;
@@ -1240,9 +1313,10 @@ const makeLinks = async (cmd: Command, item: string, targets: string[]): Promise
 /** Link the item at `arg` to each of `paths`: what it is about. */
 export const linkItem = async (cmd: Command, arg: string, paths: string[]): Promise<TodoItem> => {
   if (paths.length === 0) throw new TodoError('nothing to link: give one or more paths');
-  const { item } = await itemAt(cmd, arg);
-  await makeLinks(cmd, item.path, await linkable(cmd, paths));
-  return readItem(cmd, item.path);
+  return await changing(cmd, arg, async ({ item }) => {
+    await makeLinks(cmd, item.path, await linkable(cmd, paths));
+    return await readItem(cmd, item.path);
+  });
 };
 
 /**
@@ -1304,8 +1378,10 @@ const orderAt = (others: TodoItem[], at: number): number | undefined => {
  * written, as a column can hold thousands of items; where there is no number between them, the column
  * is numbered from 1. Into a column that is done it is marked done, out of one not done.
  */
-export const moveItem = async (cmd: Command, arg: string, target: MoveTarget): Promise<TodoItem> => {
-  const moving = await itemAt(cmd, arg);
+export const moveItem = async (cmd: Command, arg: string, target: MoveTarget): Promise<TodoItem> => await changing(cmd, arg, (moving) => moveFound(cmd, moving, target));
+
+/** What `moveItem` does with the item it found, once it is its list's turn. */
+const moveFound = async (cmd: Command, moving: Found, target: MoveTarget): Promise<TodoItem> => {
   const { item } = moving;
   const besideArg = target.before ?? target.after;
   let to: string;
@@ -1361,9 +1437,23 @@ export type ItemChange = {
 /**
  * Change the item at `arg`: its title, description, due day, assignee, kind, parent or other
  * fields, the rest of its text kept. A new kind or parent is checked against the list's kinds.
+ * A change made from what the item says, one more label beside those it has, is given as a function
+ * of the item, read alone with no parent or children found, which nothing else changes before it is
+ * written; undefined leaves the item as it is.
+ * The function may read the list, but not change its items: those changes would wait for this one.
  */
-export const updateItem = async (cmd: Command, arg: string, change: ItemChange): Promise<TodoItem> => {
-  const { item, doc, listAttrs } = await itemAt(cmd, arg);
+export const updateItem = async (
+  cmd: Command,
+  arg: string,
+  change: ItemChange | ((item: TodoItem) => ItemChange | undefined | Promise<ItemChange | undefined>),
+): Promise<TodoItem> =>
+  await changing(cmd, arg, async (found) => {
+    const wanted = typeof change === 'function' ? await change(found.item) : change;
+    return wanted ? await updateFound(cmd, found, wanted) : await inFamily(cmd, found);
+  });
+
+/** What `updateItem` does with the item it found, once it is its list's turn. */
+const updateFound = async (cmd: Command, { item, doc, listAttrs }: Found, change: ItemChange): Promise<TodoItem> => {
   const meta = { ...doc.meta };
   if (change.kind !== undefined || change.parent !== undefined) {
     const family = await familyOf(cmd, item.list, listAttrs, item, { kind: change.kind, parent: change.parent });
@@ -1394,11 +1484,11 @@ export const updateItem = async (cmd: Command, arg: string, change: ItemChange):
  * `undo`, take that away and move it back to Todo. An item already where it is asked to be is left
  * alone.
  */
-export const markDone = async (cmd: Command, arg: string, undo: boolean): Promise<TodoItem> => {
-  const found = await itemAt(cmd, arg);
-  if (found.item.done !== undo) return await inFamily(cmd, found);
-  return readItem(cmd, await moveTo(cmd, found, undo ? found.item.list : `${found.item.list}/${DONE_DIR}`));
-};
+export const markDone = async (cmd: Command, arg: string, undo: boolean): Promise<TodoItem> =>
+  await changing(cmd, arg, async (found) => {
+    if (found.item.done !== undo) return await inFamily(cmd, found);
+    return await readItem(cmd, await moveTo(cmd, found, undo ? found.item.list : `${found.item.list}/${DONE_DIR}`));
+  });
 
 /**
  * Put each done item `args` names away in its list's `archived/`, off the board; one there already
@@ -1407,7 +1497,13 @@ export const markDone = async (cmd: Command, arg: string, undo: boolean): Promis
  */
 export const archiveItems = async (cmd: Command, args: string[]): Promise<TodoItem[]> => {
   if (args.length === 0) throw new TodoError('nothing to archive: give one or more items');
-  const found = await Promise.all(args.map((arg) => itemAt(cmd, arg)));
+  const find = () => Promise.all(args.map((arg) => itemAt(cmd, arg)));
+  const lists = (await find()).map(({ item }) => item.list);
+  return await alone(lists, async () => await archiveFound(cmd, await find()));
+};
+
+/** What `archiveItems` does with the items it found, once it is their lists' turn. */
+const archiveFound = async (cmd: Command, found: Found[]): Promise<TodoItem[]> => {
   const open = found.find(({ item }) => !item.done);
   if (open) throw new TodoError(`${open.item.path}: only a done item is archived`);
   const going = new Set(found.map(({ item }) => item.path));
@@ -1452,26 +1548,14 @@ export const listComments = async (cmd: Command, arg: string | undefined): Promi
 /** Comment on the item `arg` names: `text`, in markdown, in a file of the caller's under its `comments/`, named for now. */
 export const addComment = async (cmd: Command, arg: string | undefined, text: string): Promise<TodoComment> => {
   if (!text.trim()) throw new TodoError('a comment needs some text');
-  const { item } = await itemAt(cmd, arg);
-  await cmd.sys.vfs.ensure(cmd.access, 'directory', item.path, COMMENTS_DIR);
-  const dir = `${item.path}/${COMMENTS_DIR}`;
-  // Two comments in the same second each get a name of their own: the second to make its file numbers it.
-  let name = '';
-  for (let tries = 0; !name; tries++) {
-    const wanted = await freeName(cmd, [dir], addedName());
-    try {
-      // Under a file a node is the file's owner's unless it says otherwise: a comment is its writer's.
-      await cmd.sys.vfs.create(cmd.access, 'file', dir, wanted, {
-        props: { tier: 'db', uid: cmd.access.uid },
-        attrs: { name: wanted, mimetype: ITEM_MIMETYPE, size: 0 },
-      });
-      name = wanted;
-    } catch (error) {
-      if (!(error instanceof NodeAlreadyExistsError) || tries > 10) throw error;
-    }
-  }
-  await writeText(cmd, `${dir}/${name}`, `${text.trim()}\n`);
-  return await readComment(cmd, `${dir}/${name}`, await usernames(cmd));
+  return await changing(cmd, arg, async ({ item }) => {
+    await cmd.sys.vfs.ensure(cmd.access, 'directory', item.path, COMMENTS_DIR);
+    const dir = `${item.path}/${COMMENTS_DIR}`;
+    const name = await freeName(cmd, [dir], addedName());
+    // Under a file a node is the file's owner's unless it says otherwise: a comment is its writer's.
+    await writeText(cmd, `${dir}/${name}`, `${text.trim()}\n`, () => makeFile(cmd, dir, name, { uid: cmd.access.uid }));
+    return await readComment(cmd, `${dir}/${name}`, await usernames(cmd));
+  });
 };
 
 /** The comment `arg` names, a path, when it is the caller's own; a `TodoError` when it is no comment, or another's. */
