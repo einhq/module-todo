@@ -1,0 +1,37 @@
+#!ts
+/** renamed-todo — an account's new username in the items that name it; what core's user-rename runs. */
+import type { CmdReturn, Command } from '@ein/client';
+import type { TodoRenamed } from '@todo/api';
+import { fail, renameUser, TodoError } from '@todo/store';
+
+const renamedTodo = async (cmd: Command): CmdReturn => {
+  const [kind, from, to] = cmd.args;
+  try {
+    if ((kind !== 'user' && kind !== 'group') || !from || !to) throw new TodoError('give user or group, the old name and the new one');
+    // No item names a group: a group's lists are in its home, which has moved with it.
+    const items = kind === 'user' ? await renameUser(cmd, from, to) : 0;
+    if (cmd.json) await cmd.writeJSON({ items } satisfies TodoRenamed);
+    else await cmd.writeLn(`${items} item${items === 1 ? '' : 's'} changed`);
+    return 0;
+  } catch (error) {
+    return await fail(cmd, 'renamed-todo', error);
+  }
+};
+
+renamedTodo.spec = {
+  name: 'renamed-todo',
+  admin: true,
+  effect: 'write' as const,
+  description:
+    "Write an account's new username in the todo items it is to do or has done, in everyone's lists. user-rename runs it; run it yourself only when it warned that the items still have the old name",
+  args: [
+    { name: 'kind', type: 'string' as const, description: 'user or group, what was renamed; a group is in no item' },
+    { name: 'from', type: 'string' as const, description: 'the old name' },
+    { name: 'to', type: 'string' as const, description: 'the new name' },
+  ],
+  flags: [],
+  examples: ['renamed-todo user peggy peggy.wren'],
+  returns: 'items, how many were changed.',
+};
+
+export default renamedTodo;

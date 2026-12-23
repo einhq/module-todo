@@ -11,16 +11,22 @@ import { useState } from 'react';
  */
 export function NodeFinder({ onPick, disabled }: { onPick: (path: string) => void; disabled?: boolean }) {
   const [query, setQuery] = useState('');
-  const combobox = useCombobox({ onDropdownClose: () => combobox.resetSelectedOption() });
   const kinds = searchableKinds.value.map((entry) => entry.kind as EntityCompleteKind);
   const typed = query.trim();
+  /** The box wants its list; it is open only once something is typed, since an open list takes Escape from the dialog. */
+  const [listWanted, setListWanted] = useState(false);
+  const combobox = useCombobox({
+    opened: listWanted && typed !== '',
+    onOpenedChange: setListWanted,
+    onDropdownClose: () => combobox.resetSelectedOption(),
+  });
   const asPath = typed.startsWith('/');
   const { hits, loading } = useEntityComplete(typed && !asPath ? typed : undefined, kinds);
 
   const pick = (path: string) => {
     onPick(path);
     setQuery('');
-    combobox.closeDropdown();
+    setListWanted(false);
   };
 
   const options = [
@@ -44,10 +50,10 @@ export function NodeFinder({ onPick, disabled }: { onPick: (path: string) => voi
             combobox.updateSelectedOptionIndex();
           }}
           onFocus={() => combobox.openDropdown()}
-          onBlur={() => combobox.closeDropdown()}
+          onBlur={() => setListWanted(false)}
         />
       </Combobox.Target>
-      <Combobox.Dropdown hidden={!typed}>
+      <Combobox.Dropdown>
         <Combobox.Options mah={260} style={{ overflowY: 'auto' }}>
           {options.length === 0 && <Combobox.Empty>{loading ? 'Looking…' : 'Nothing of that name'}</Combobox.Empty>}
           {options.map((option) => (

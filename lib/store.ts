@@ -41,10 +41,11 @@ import {
   type NodeAttrs,
   type NodeChildEntry,
   NodeNotFoundError,
+  readFormerUsers,
   SYSTEM_TIME_ZONE,
   type UserAttrs,
 } from '@ein/client';
-import { GROUP_HOMES_PATH, groupHomePath, GROUPS_PATH, USERS_PATH } from '@ein/paths';
+import { GROUP_HOMES_PATH, groupHomePath, GROUPS_PATH, HOMES_PATH, USERS_PATH } from '@ein/paths';
 import type { TodoColumn, TodoComment, TodoHistoryEntry, TodoItem, TodoKind, TodoLink, TodoList, TodoMember, TodoMine } from './api.ts';
 
 /** The folder of lists in a home, a person's or a group's. */
@@ -357,13 +358,8 @@ const readText = (cmd: Command, path: string): Promise<string> =>
 const writeText = (cmd: Command, path: string, text: string, make?: () => Promise<unknown>): Promise<void> =>
   inTurn(path, async () => {
     await make?.();
-    // Opening it empties it, before the text is written: `readText` waits for both.
-    const handle = await cmd.sys.vfs.open(cmd.access, path, { mode: 'w' });
-    try {
-      await handle.write(new TextEncoder().encode(text));
-    } finally {
-      await handle.close();
-    }
+    // One just made is empty until this: `readText` waits for both.
+    await cmd.sys.vfs.rewrite(cmd.access, path, () => text);
   });
 
 /** How many characters of items' text `parsed` keeps together. */
@@ -684,7 +680,7 @@ const keyFrom = (value: string): string => {
 };
 
 /** `value` as a list's kinds, checked: each named once, sitting only under kinds there are; or a `TodoError` saying what is wrong. */
-export const kindsFrom = (value: unknown): TodoKind[] => {
+const kindsFrom = (value: unknown): TodoKind[] => {
   if (!Array.isArray(value)) throw new TodoError('kinds are a list of kinds, each with a name');
   const kinds = value.map((each, index) => {
     const kind = kindOf(each);
@@ -1156,7 +1152,7 @@ export type ItemPut = {
 };
 
 /** What `putItems` did with an item: made it, changed it, or found it as it was to be. */
-export type ItemPutResult = { number: number; path: string; what: 'made' | 'changed' | 'same'; comments?: number };
+type ItemPutResult = { number: number; path: string; what: 'made' | 'changed' | 'same'; comments?: number };
 
 /**
  * Put `puts` on the list at `list`, which has a key, each by its number: made where no item has it
@@ -1479,6 +1475,44 @@ const updateFound = async (cmd: Command, { item, doc, listAttrs }: Found, change
   return readItem(cmd, item.path);
 };
 
+/** The front matter's keys that hold a username. */
+const USERNAME_KEYS = ['assignee', 'done-by'];
+
+/**
+ * Write `to` where the front matter of an item of the lists at `lists`, on the board or archived, has
+ * `from` under one of `keys`. Answers how many items it changed.
+ */
+export const renameInItems = async (cmd: Command, lists: string[], keys: string[], from: string, to: string): Promise<number> => {
+  let changed = 0;
+  for (const list of lists) {
+    await alone([list], async () => {
+      const inList = await children<FileAttrs>(cmd, list);
+      const folders = inList.filter((entry) => entry.node.type === 'directory' && !entry.name.startsWith('.')).map((entry) => `${list}/${entry.name}`);
+      for (const dir of [list, ...folders]) {
+        const items = (dir === list ? inList : await children<FileAttrs>(cmd, dir)).filter(isItem);
+        const read = await Promise.all(items.map(async (entry) => ({ path: `${dir}/${entry.name}`, doc: await readDoc(cmd, `${dir}/${entry.name}`, entry.node.attrs) })));
+        for (const { path, doc: { meta, body } } of read) {
+          const named = keys.filter((key) => textOf(meta[key]) === from);
+          if (named.length === 0) continue;
+          await writeText(cmd, path, renderItem({ meta: { ...meta, ...Object.fromEntries(named.map((key) => [key, to])) }, body }));
+          changed++;
+        }
+      }
+    });
+  }
+  return changed;
+};
+
+/** Write an account's new username in every item, of anyone's lists and any group's, that names it by the old one. Answers how many there were. */
+export const renameUser = async (cmd: Command, from: string, to: string): Promise<number> => {
+  const homes = (await Promise.all([HOMES_PATH, GROUP_HOMES_PATH].map(async (root) => (await children(cmd, root)).map((entry) => `${root}/${entry.name}/${TODOS_DIR}`))))
+    .flat();
+  const lists = (await cmd.sys.vfs.childrenMany(cmd.access, homes)).flatMap((listed, index) =>
+    settledChildren(listed).filter((entry) => entry.node.type === 'directory').map((entry) => `${homes[index]}/${entry.name}`)
+  );
+  return await renameInItems(cmd, lists, USERNAME_KEYS, from, to);
+};
+
 /**
  * Mark the item at `arg` done, saying who and when, and move it to its list's `done/`; with
  * `undo`, take that away and move it back to Todo. An item already where it is asked to be is left
@@ -1524,14 +1558,21 @@ export const fail = async (cmd: Command, name: string, error: unknown): Promise<
 
 // --- Comments -----------------------------------------------------------------------------------
 
-/** Every account's username by its uid, read as the administrator: a member need not be able to list `/etc`. */
-const usernames = async (cmd: Command): Promise<Map<number, string>> =>
-  new Map((await cmd.sys.vfs.children<UserAttrs>(ADMIN_ACCESS, USERS_PATH).catch(() => [])).map((entry) => [entry.node.attrs.uid, entry.name]));
+/**
+ * Every account's username by its uid, a deleted one's too, whose name another account may have now:
+ * for showing who made something, never for who may do what. Read as the administrator: a member
+ * need not be able to list `/etc`.
+ */
+export const usernames = async (cmd: Command): Promise<Map<number, string>> => {
+  const [former, accounts] = await Promise.all([readFormerUsers(cmd.sys.vfs), cmd.sys.vfs.children<UserAttrs>(ADMIN_ACCESS, USERS_PATH).catch(() => [])]);
+  return new Map([...[...former.values()].map(({ uid, username }) => [uid, username] as const), ...accounts.map((entry) => [entry.node.attrs.uid, entry.name] as const)]);
+};
 
 /** The comment at `path`, read; `names` gives its writer's username. */
 const readComment = async (cmd: Command, path: string, names: Map<number, string>): Promise<TodoComment> => {
   const [node, text] = await Promise.all([cmd.sys.vfs.get(cmd.access, path), readText(cmd, path)]);
-  const author = names.get(node.props.uid);
+  // Whoever made it, since a deleted account's files are another's.
+  const author = names.get(node.props.birthtime?.uid);
   const added = node.props.birthtime?.timestamp;
   const edited = timeOf(node.attrs[COMMENT_EDITED_ATTR]);
   return { path, ...(author ? { author } : {}), ...(added ? { added: new Date(added).toISOString() } : {}), ...(edited ? { edited } : {}), text: text.trimEnd() };

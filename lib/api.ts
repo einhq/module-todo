@@ -129,7 +129,7 @@ export type TodoListing = { list: TodoList; columns: TodoColumn[]; items: TodoIt
 /** `todo-comments`: one comment on an item, a markdown file under the item's `comments/`. */
 export type TodoComment = {
   path: string;
-  /** The username of whoever wrote it: the file's owner. */
+  /** The username of whoever wrote it, a deleted account's too: who made the file. */
   author?: string;
   /** When it was written, as an ISO timestamp: when its file was made. */
   added?: string;
@@ -166,3 +166,6 @@ export type TodoMember = {
   /** The person the account is, whose picture stands for it, when the account is linked to one. */
   personPath?: string;
 };
+
+/** `renamed-todo`: how many items name the account by its new username now. */
+export type TodoRenamed = { items: number };

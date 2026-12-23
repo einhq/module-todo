@@ -111,7 +111,7 @@ export type Landing = { column: string; top: number; height: number; inset: numb
  * draggable's own padding rather than the column's gap, so that the room a drag opens, which is the
  * draggable's height, has it under the card too.
  */
-export const CARD_SPACE = 14;
+const CARD_SPACE = 14;
 export const cardSpace = (phone: boolean): number => phone ? 0 : CARD_SPACE;
 
 /**
