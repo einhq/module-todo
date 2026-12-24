@@ -5,7 +5,7 @@
  * row leading to the item on its list.
  */
 import type { CmdReturn, Command } from '@ein/client';
-import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
+import { collectUnknownFlags, parseArgs, reportUnknownFlags, systemDay } from '@ein/client';
 import type { EventEntry, Provided } from '@ein/api';
 import { allLists, fail, isDay } from '@todo/store';
 
@@ -15,7 +15,7 @@ const eventsTodo = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, { string: ['today', 'days-ahead', 'days-past', 'limit'], unknown: collectUnknownFlags(unknown) });
   if (await reportUnknownFlags(cmd, unknown)) return 1;
-  const today = flags.today ?? new Date().toISOString().slice(0, 10);
+  const today = flags.today ?? systemDay();
   if (!isDay(today)) return await fail(cmd, 'events-todo', `--today must be YYYY-MM-DD, got '${today}'`);
   const ahead = Number(flags['days-ahead'] ?? 30);
   const past = Number(flags['days-past'] ?? 7);
@@ -56,7 +56,7 @@ eventsTodo.spec = {
   description: "Home's events from the todo lists: open items due around a day that are yours, given to you or to nobody",
   args: [],
   flags: [
-    { name: 'today', type: 'string' as const, description: 'the day to look around, YYYY-MM-DD (default today)' },
+    { name: 'today', type: 'string' as const, description: "the day to look around, YYYY-MM-DD (default today in EiN's time zone)" },
     { name: 'days-ahead', type: 'number' as const, description: 'how many days ahead (default 30)' },
     { name: 'days-past', type: 'number' as const, description: 'how many days back (default 7)' },
     { name: 'limit', type: 'number' as const, description: 'at most this many (default 16)' },
