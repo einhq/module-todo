@@ -3,14 +3,14 @@
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags } from '@ein/client';
 import type { TodoMine } from '@todo/api';
-import { allLists, fail, itemLine } from '@todo/store';
+import { allLists, callerName, fail, itemLine } from '@todo/store';
 
 const todoMine = async (cmd: Command): CmdReturn => {
   const unknown: string[] = [];
   const flags = parseArgs(cmd.args, { boolean: ['done'], unknown: collectUnknownFlags(unknown) });
   if (await reportUnknownFlags(cmd, unknown)) return 1;
   try {
-    const me = cmd.env.USER ?? '';
+    const me = await callerName(cmd) ?? '';
     const mine: TodoMine[] = [];
     for (const { list, columns, items } of await allLists(cmd, flags.done ? 'all' : 'open')) {
       for (const item of items) {

@@ -7,7 +7,7 @@
 import type { CmdReturn, Command } from '@ein/client';
 import { collectUnknownFlags, parseArgs, reportUnknownFlags, systemDay } from '@ein/client';
 import type { EventEntry, Provided } from '@ein/api';
-import { allLists, fail, isDay } from '@todo/store';
+import { allLists, callerName, fail, isDay } from '@todo/store';
 
 const DAY_MS = 86_400_000;
 
@@ -25,7 +25,7 @@ const eventsTodo = async (cmd: Command): CmdReturn => {
   const to = day(ahead);
 
   try {
-    const me = cmd.env.USER ?? '';
+    const me = await callerName(cmd) ?? '';
     const entries: Provided<EventEntry>[] = [];
     for (const { list, items } of await allLists(cmd, 'open')) {
       for (const item of items) {

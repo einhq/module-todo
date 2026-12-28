@@ -34,6 +34,7 @@ import { encodeHex } from '@std/encoding/hex';
 import { basename, dirname, resolve } from '@std/path';
 import { parse as parseYaml, stringify as stringifyYaml } from '@std/yaml';
 import {
+  type Access,
   ADMIN_ACCESS,
   type Command,
   NodeAccessDeniedError,
@@ -45,7 +46,7 @@ import {
   SYSTEM_TIME_ZONE,
   type UserAttrs,
 } from '@ein/client';
-import { GROUP_HOMES_PATH, groupHomePath, GROUPS_PATH, HOMES_PATH, USERS_PATH } from '@ein/paths';
+import { GROUP_HOMES_PATH, groupHomePath, GROUPS_PATH, homePath, HOMES_PATH, USERS_PATH } from '@ein/paths';
 import type { TodoColumn, TodoComment, TodoHistoryEntry, TodoItem, TodoKind, TodoLink, TodoList, TodoMember, TodoMine } from './api.ts';
 
 /** The folder of lists in a home, a person's or a group's. */
@@ -740,6 +741,31 @@ export const createList = async (cmd: Command, title: string, group?: string): P
   return listOf(`${root}/${name}`, 0, 0);
 };
 
+/** The names of the commands `actingAs` made. */
+const actingNames = new WeakMap<Command, string>();
+
+/** A command acting as `access` under the name `username`, with that name's home, from `cmd`'s system. */
+export const actingAs = (cmd: Pick<Command, 'sys'>, access: Access, username: string): Command => {
+  const acting = { sys: cmd.sys, access, cwd: '/', env: { HOME: homePath(username), USER: username }, writeError: async () => {} } as unknown as Command;
+  actingNames.set(acting, username);
+  return acting;
+};
+
+/**
+ * The username of whoever runs `cmd`: the account with its access's uid, or the name `actingAs` gave
+ * it; undefined when no account has that uid. `cmd.env.USER` says nothing about it, since any shell
+ * sets that. Accounts are read as the administrator: a caller need not be able to list `/etc`.
+ */
+export const callerName = async (cmd: Command): Promise<string | undefined> => {
+  const acting = actingNames.get(cmd);
+  if (acting !== undefined) return acting;
+  const accounts = await cmd.sys.vfs.children<UserAttrs>(ADMIN_ACCESS, USERS_PATH);
+  return accounts.find((entry) => entry.node.type === 'user' && entry.node.attrs.uid === cmd.access.uid)?.name;
+};
+
+/** Who `cmd` is written down as having done something: its username, or its uid when no account has it. */
+const doerOf = async (cmd: Command): Promise<string> => await callerName(cmd) ?? String(cmd.access.uid);
+
 /**
  * Who an item of the list at `path` may be given to: on a list of one's own only oneself, on a
  * group's every active member of the group, whether by a membership link or as their primary
@@ -748,7 +774,6 @@ export const createList = async (cmd: Command, title: string, group?: string): P
  */
 export const membersOf = async (cmd: Command, path: string): Promise<TodoMember[]> => {
   const group = groupOf(path);
-  const self = cmd.env.USER ?? '';
   const membersDir = `${GROUPS_PATH}/${group}/users`;
   const [accounts, links, gid] = await Promise.all([
     cmd.sys.vfs.children<UserAttrs>(ADMIN_ACCESS, USERS_PATH),
@@ -760,7 +785,7 @@ export const membersOf = async (cmd: Command, path: string): Promise<TodoMember[
       .map((entry) => entry.name),
   );
   const members = accounts.filter((entry) =>
-    entry.node.type === 'user' && (group ? !entry.node.attrs.inactive && (entry.node.attrs.gid === gid || linked.has(entry.name)) : entry.name === self)
+    entry.node.type === 'user' && (group ? !entry.node.attrs.inactive && (entry.node.attrs.gid === gid || linked.has(entry.name)) : entry.node.attrs.uid === cmd.access.uid)
   );
   // An account's `person` link is the person it is, whose picture stands for it.
   const listed = await cmd.sys.vfs.childrenMany(ADMIN_ACCESS, members.map((entry) => `${USERS_PATH}/${entry.name}`));
@@ -1255,7 +1280,7 @@ const putOn = async (cmd: Command, list: string, puts: ItemPut[]): Promise<ItemP
     if (put.due) meta.due = put.due;
     if (done.get(column)) {
       meta.done = put.doneAt ?? meta.done ?? new Date().toISOString();
-      meta['done-by'] = put.doneBy ?? meta['done-by'] ?? (put.doneAt ? undefined : cmd.env.USER ?? String(cmd.access.uid));
+      meta['done-by'] = put.doneBy ?? meta['done-by'] ?? (put.doneAt ? undefined : await doerOf(cmd));
       if (meta['done-by'] === undefined) delete meta['done-by'];
     } else {
       delete meta.done;
@@ -1326,7 +1351,7 @@ const moveTo = async (cmd: Command, { item, doc }: { item: TodoItem; doc: ItemDo
     const meta = { ...doc.meta };
     if (done) {
       meta.done = new Date().toISOString();
-      meta['done-by'] = cmd.env.USER ?? String(cmd.access.uid);
+      meta['done-by'] = await doerOf(cmd);
     } else {
       delete meta.done;
       delete meta['done-by'];

@@ -116,6 +116,21 @@ Deno.test({ name: 'todo lists', sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(await bo.execString(`cat ${milk.path}`), '# Milk\n');
     });
 
+    await t.step('who did it, and whose is what is left, is the account signed in, whatever its shell says USER is', async () => {
+      const [milk] = (await bo.execJson<TodoListing>(`todo-items ${shopping}`)).items;
+      const done = await bo.execJson<TodoItem>(`export USER=anna; todo-done ${milk.path}`);
+      assertEquals(done.doneBy, 'bo');
+      await bo.execString(`todo-done ${done.path} --undo`);
+      const mine = async (line: string) => (await bo.execJson<TodoMine[]>(line)).map((item) => item.path);
+      const given = await anna.execJson<TodoItem>(`todo-add ${shopping} Eggs --assignee bo`);
+      assertEquals(await mine('todo-mine'), [given.path]);
+      assertEquals(await mine('export USER=anna; todo-mine'), [given.path]);
+      await anna.execString(`rm ${given.path}`);
+      const shed = (await bo.execJson<TodoList>('todo-list-create Shed')).path;
+      assertEquals(await bo.execJson(`export USER=anna; todo-members ${shed}`), [{ username: 'bo', name: 'Bo Andersson' }]);
+      await bo.execString(`rm -r ${shed}`);
+    });
+
     await t.step('an item in done/ is done whether or not its file says when', async () => {
       await bo.execString(`printf '# Batteries\\n' > ${shopping}/done/batteries.md`);
       const batteries = (await anna.execJson<TodoListing>(`todo-items ${shopping}`)).items.find((item) => item.title === 'Batteries');
